@@ -250,14 +250,15 @@ func TestBearerProjectScopeErrorStatusCode(t *testing.T) {
 	// An in-flight cancel is rewritten by the SDK's handleSendError to
 	// fmt.Errorf("canceled after %s", ...) without %w, so errors.Is on the error
 	// alone fails; the canceled request context must still map the error to 499.
-	canceledCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(canceledCtx, fmt.Errorf("canceled after %s", 5*time.Millisecond)))
+	canceledCtx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	cancel(context.Canceled)
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(canceledCtx, errors.Errorf("canceled after %s", 5*time.Millisecond)))
 	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(canceledCtx, errors.Errorf(`request GET "/v2/storage/tokens/verify" failed: canceled after %s`, 5*time.Millisecond)))
 	// Same for a request deadline hit mid-flight: 408, never a credential 401.
-	deadlineCtx, cancelDeadline := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	deadlineCtx, cancelDeadline := context.WithDeadlineCause(context.Background(), time.Now().Add(-time.Second), context.DeadlineExceeded)
 	defer cancelDeadline()
-	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(deadlineCtx, fmt.Errorf("timeout after %s", 30*time.Second)))
+	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(deadlineCtx, errors.Errorf("timeout after %s", 30*time.Second)))
 	// A live context does not mask a credential-class status carried by the error.
 	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusUnauthorized}))
 }
