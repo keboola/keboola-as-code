@@ -3,7 +3,6 @@ package dependencies
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -15,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
 // capturedRequest records the auth-relevant headers of one intercepted request.
@@ -241,9 +241,9 @@ func TestBearerProjectScopeErrorStatusCode(t *testing.T) {
 	// Context errors keep their own mapping, even wrapped inside an SDK error:
 	// a request deadline must surface as 408, never as a credential 401.
 	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(context.DeadlineExceeded))
-	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(fmt.Errorf("request GET failed: timeout after (deadline) 30s: %w", context.DeadlineExceeded)))
+	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(errors.Errorf("request GET failed: timeout after (deadline) 30s: %w", context.DeadlineExceeded)))
 	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(context.Canceled))
-	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(errors.Join(errors.New("request failed"), context.Canceled)))
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(errors.Wrap(context.Canceled, "request failed")))
 }
 
 type statusError struct{ code int }

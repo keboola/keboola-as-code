@@ -18,6 +18,7 @@ import (
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver/middleware"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
 // requestCtxWithProjectHeader returns a context carrying an in-flight HTTP request
@@ -134,10 +135,10 @@ func registerVerifyStatusResponder(t *testing.T, mock Mocked, status int) {
 }
 
 // newBearerProjectScopeRequestScope builds a NewProjectRequestScope call with the bearer
-// project-scope builder enabled and the given X-KBC-ProjectId header.
-func newBearerProjectScopeRequestScope(t *testing.T, projectID string) (context.Context, PublicRequestScope, Mocked) {
+// project-scope builder enabled and the X-KBC-ProjectId header set to 6789.
+func newBearerProjectScopeRequestScope(t *testing.T) (context.Context, PublicRequestScope, Mocked) {
 	t.Helper()
-	ctx := requestCtxWithProjectHeader(t, projectID)
+	ctx := requestCtxWithProjectHeader(t, "6789")
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
 	})
@@ -160,7 +161,7 @@ func TestNewProjectRequestScope_BearerErrorStatusMapped(t *testing.T) {
 		{http.StatusTooManyRequests, http.StatusTooManyRequests},
 		{http.StatusInternalServerError, http.StatusBadGateway},
 	} {
-		ctx, pubReqScp, mock := newBearerProjectScopeRequestScope(t, "6789")
+		ctx, pubReqScp, mock := newBearerProjectScopeRequestScope(t)
 		registerVerifyStatusResponder(t, mock, tc.upstreamStatus)
 
 		_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
@@ -176,7 +177,7 @@ func TestNewProjectRequestScope_BearerErrorStatusMapped(t *testing.T) {
 func TestNewProjectRequestScope_BearerProjectMismatchStatus(t *testing.T) {
 	t.Parallel()
 
-	ctx, pubReqScp, mock := newBearerProjectScopeRequestScope(t, "6789")
+	ctx, pubReqScp, mock := newBearerProjectScopeRequestScope(t)
 	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: true, Owner: keboola.TokenOwner{ID: 111, Name: "Project 111"}})
 
 	_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
@@ -228,12 +229,12 @@ func TestNewProjectRequestScope_BearerVerifyDeadlineMapsToRequestTimeout(t *test
 	)
 
 	// A deadline on the request context, like the stream HTTP server's request timeout.
-	ctx, cancel := context.WithTimeout(baseCtx, 100*time.Millisecond)
+	ctx, cancel := context.WithTimeoutCause(baseCtx, 100*time.Millisecond, errors.New("test request deadline"))
 	defer cancel()
 
 	_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
 	require.Error(t, err)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Equal(t, http.StatusRequestTimeout, svcerrors.HTTPCodeFrom(err),
 		"a tokens/verify failure that hit the request deadline must map to 408, not 401")
 }
@@ -245,14 +246,14 @@ func TestNewProjectRequestScope_BearerVerifyDeadlineMapsToRequestTimeout(t *test
 func TestNewProjectRequestScope_BearerVerifyRequestCanceledMapsToClientClosed(t *testing.T) {
 	t.Parallel()
 
-	baseCtx, pubReqScp, _ := newBearerProjectScopeRequestScope(t, "6789")
+	baseCtx, pubReqScp, _ := newBearerProjectScopeRequestScope(t)
 
-	ctx, cancel := context.WithCancel(baseCtx)
-	cancel() // the client disconnected before tokens/verify answered
+	ctx, cancel := context.WithCancelCause(baseCtx)
+	cancel(context.Canceled) // the client disconnected before tokens/verify answered
 
 	_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
 	require.Error(t, err)
-	assert.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, svcerrors.StatusClientClosedRequest, svcerrors.HTTPCodeFrom(err),
 		"a canceled request must map to 499, not 401")
 }
@@ -270,16 +271,16 @@ func TestNewProjectRequestScope_BearerVerifyTransportAndDeadlineErrors(t *testin
 	}{
 		{
 			name:         "context deadline wrapped by the SDK send path",
-			verifyErr:    fmt.Errorf(`request GET "/v2/storage/tokens/verify" failed: timeout after (deadline) 30s: %w`, context.DeadlineExceeded),
+			verifyErr:    errors.Errorf(`request GET "/v2/storage/tokens/verify" failed: timeout after (deadline) 30s: %w`, context.DeadlineExceeded),
 			expectedCode: http.StatusRequestTimeout,
 		},
 		{
 			name:         "transport failure",
-			verifyErr:    fmt.Errorf(`request GET "/v2/storage/tokens/verify" failed: dial tcp: connection refused`),
+			verifyErr:    errors.New(`request GET "/v2/storage/tokens/verify" failed: dial tcp: connection refused`),
 			expectedCode: http.StatusBadGateway,
 		},
 	} {
-		ctx, pubReqScp, mock := newBearerProjectScopeRequestScope(t, "6789")
+		ctx, pubReqScp, mock := newBearerProjectScopeRequestScope(t)
 		registerVerifyErrorResponder(t, mock, tc.verifyErr)
 
 		_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
