@@ -22,7 +22,7 @@ import (
 // with the given X-KBC-ProjectId header, as the RequestInfo middleware would set up.
 func requestCtxWithProjectHeader(t *testing.T, projectID string) (ctx context.Context) {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	req.Header.Set(middleware.ProjectIDHeader, projectID)
 	middleware.RequestInfo()(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		ctx = r.Context()
@@ -38,7 +38,7 @@ func TestResolveProjectScope_BearerProjectScopeOffByDefault(t *testing.T) {
 	t.Parallel()
 	ctx := requestCtxWithProjectHeader(t, "6789")
 	apiScp, _ := NewMockedAPIScope(t, ctx)
-	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequest(http.MethodGet, "/", nil))
+	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
 	assert.False(t, apiScp.BearerProjectScope(), "the bearer project-scope builder must be off by default")
 
@@ -84,7 +84,7 @@ func TestResolveProjectScope_BearerProjectScope(t *testing.T) {
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
 	})
-	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequest(http.MethodGet, "/", nil))
+	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
 	assert.True(t, apiScp.BearerProjectScope())
 
@@ -105,7 +105,7 @@ func TestResolveProjectScope_BearerProjectScopeMasterTokenRequired(t *testing.T)
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
 	})
-	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequest(http.MethodGet, "/", nil))
+	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
 	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: false, Owner: keboola.TokenOwner{ID: 12345, Name: "Project 12345"}})
 
