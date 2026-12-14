@@ -13,13 +13,23 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
-// isSinkTaskEndpoint reports whether the goa endpoint starts a sink task
-// (create/update/delete sink). Those endpoints persist a Storage token for the
-// background execution of the sink, so a programmatic token must be exchanged via
-// the auth-bridge there, never passed on as a bearer.
-func isSinkTaskEndpoint(method string) bool {
+// requiresStorageTokenExchange reports whether the goa endpoint mutates a
+// Storage token for a Keboola table sink (tokenForSink/deleteToken), directly
+// or via the source->sink cascade. Those endpoints persist a Storage token for
+// the background execution of the sink, so a programmatic token must be
+// exchanged via the auth-bridge there, never passed on as a bearer.
+func requiresStorageTokenExchange(method string) bool {
 	switch method {
-	case "CreateSink", "UpdateSink", "DeleteSink":
+	// Sink endpoints that create, update, enable, disable, undelete, change
+	// settings of, or roll back a sink - each runs a task that activates or
+	// deactivates the sink.
+	case "CreateSink", "UpdateSink", "DeleteSink",
+		"EnableSink", "DisableSink", "UndeleteSink",
+		"UpdateSinkSettings", "RollbackSinkVersion":
+		return true
+	// Source endpoints that cascade to their sinks (enable/disable/undelete)
+	// or delete the whole source subtree including sinks.
+	case "EnableSource", "DisableSource", "DeleteSource", "UndeleteSource":
 		return true
 	default:
 		return false
@@ -34,11 +44,12 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 	pubReqScp := ctx.Value(dependencies.PublicRequestScopeCtxKey).(dependencies.PublicRequestScope)
 
 	// Setup project request scope, it includes authentication.
-	// Sink create/update/delete keep the auth-bridge exchange for programmatic tokens
-	// even when the bearer project-scope builder is enabled: sink tasks persist a
-	// Storage token for background execution, so a bearer must never back a sink task.
+	// All sink/source endpoints that mutate a sink Storage token keep the
+	// auth-bridge exchange for programmatic tokens even when the bearer
+	// project-scope builder is enabled: sink tasks persist a Storage token for
+	// background execution, so a bearer must never back a sink task.
 	var scopeOpts []dependencies.ProjectRequestScopeOption
-	if method, _ := ctx.Value(goa.MethodKey).(string); isSinkTaskEndpoint(method) {
+	if method, _ := ctx.Value(goa.MethodKey).(string); requiresStorageTokenExchange(method) {
 		scopeOpts = append(scopeOpts, dependencies.ForceAuthBridgeExchange())
 	}
 	prjReqScp, err := dependencies.NewProjectRequestScope(ctx, pubReqScp, tokenStr, scopeOpts...)

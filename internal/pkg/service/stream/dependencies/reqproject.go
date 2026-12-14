@@ -32,8 +32,10 @@ type projectRequestScopeOptions struct {
 
 // ForceAuthBridgeExchange forces the auth-bridge exchange for a programmatic token
 // (kbc_at_*/kbc_pat_*), even when the bearer project-scope builder is enabled. It is
-// used by the sink create/update/delete endpoints: sink tasks persist a Storage token
-// for background execution, so a bearer must never back a sink task.
+// used by all sink/source endpoints that mutate a sink Storage token (create/update/
+// delete/enable/disable/undelete/settings/rollback of a sink, plus the cascading
+// source endpoints): sink tasks persist a Storage token for background execution,
+// so a bearer must never back a sink task.
 func ForceAuthBridgeExchange() ProjectRequestScopeOption {
 	return func(o *projectRequestScopeOptions) {
 		o.forceAuthBridgeExchange = true
@@ -60,8 +62,8 @@ func NewProjectRequestScope(ctx context.Context, pubReqScp PublicRequestScope, t
 // outgoing request; a legacy Storage token takes the normal verify path. The
 // master-token requirement is preserved either way, read from the verified token
 // detail. The auth-bridge exchange can be forced with ForceAuthBridgeExchange (used
-// by the sink create/update/delete endpoints, which persist a Storage token for
-// background execution).
+// by all sink/source endpoints that mutate a sink Storage token, which persist a
+// Storage token for background execution).
 func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, tokenStr string, opts ...ProjectRequestScopeOption) (dependencies.ProjectScope, error) {
 	if !dependencies.IsProgrammaticToken(tokenStr) {
 		return dependencies.NewProjectDeps(ctx, pubReqScp, tokenStr)
@@ -83,8 +85,8 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 	// The bearer project-scope builder (on by default): verify the bearer via
 	// tokens/verify with the X-KBC-ProjectId header; the resulting scope sends
 	// Authorization: Bearer ... and X-KBC-ProjectId on every outgoing request.
-	// Sink create/update/delete keep the auth-bridge exchange instead (see
-	// ForceAuthBridgeExchange).
+	// All sink/source endpoints that mutate a sink Storage token keep the
+	// auth-bridge exchange instead (see ForceAuthBridgeExchange).
 	if pubReqScp.BearerProjectScope() && !options.forceAuthBridgeExchange {
 		prjScp, err := dependencies.NewProjectDepsFromBearer(ctx, pubReqScp, tokenStr, projectID)
 		if err != nil {
