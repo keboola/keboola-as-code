@@ -202,23 +202,33 @@ func stripBearerPrefix(token string) string {
 }
 
 // BearerProjectScopeErrorStatusCode maps a NewProjectDepsFromBearer error to the HTTP
-// status a service should return to its caller: a tokens/verify failure relays its own
-// status when it describes the caller's credential (401 invalid token, 403 no project
-// access, 429 rate-limited, else 502); any other error (misconfiguration, project-scope
-// construction) maps to 401 Unauthorized.
+// status a service should return to its caller. Context errors keep their own mapping
+// (context.DeadlineExceeded -> 408, context.Canceled -> 499): HTTPCodeFrom checks a
+// status wrapper before its context checks, so the wrapper itself must carry the
+// context status — never a credential 401 stamped over a request deadline. A
+// tokens/verify failure relays its own status when it describes the caller's credential
+// (401 invalid token, 403 no project access, 429 rate-limited); any other status
+// (upstream 5xx) and any error without an HTTP status (status 0, transport failures,
+// misconfiguration) map to 502 Bad Gateway, because they are upstream failures, not
+// invalid credentials.
 func BearerProjectScopeErrorStatusCode(err error) int {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusRequestTimeout
+	}
+	if errors.Is(err, context.Canceled) {
+		return svcerrors.StatusClientClosedRequest
+	}
+
 	var statusCoder interface{ StatusCode() int }
 	if errors.As(err, &statusCoder) {
 		switch status := statusCoder.StatusCode(); status {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
 			return status
-		case 0:
-			return http.StatusUnauthorized
 		default:
 			return http.StatusBadGateway
 		}
 	}
-	return http.StatusUnauthorized
+	return http.StatusBadGateway
 }
 
 // connectionURL turns a bare Storage API host into a resolver base URL with a

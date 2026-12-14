@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jarcoal/httpmock"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
@@ -182,4 +183,108 @@ func TestNewProjectRequestScope_BearerProjectMismatchStatus(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "does not match the requested project ID")
 	assert.Equal(t, http.StatusForbidden, svcerrors.HTTPCodeFrom(err))
+}
+
+// registerVerifyErrorResponder mocks tokens/verify to fail with the given error, as a
+// transport failure or a context error surfacing from the SDK's send path would.
+func registerVerifyErrorResponder(t *testing.T, mock Mocked, err error) {
+	t.Helper()
+	host := mock.StorageAPIHost()
+	if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
+		host = "https://" + host
+	}
+	mock.MockedHTTPTransport().RegisterResponder(
+		http.MethodGet,
+		fmt.Sprintf("%s/v2/storage/tokens/verify", host),
+		httpmock.NewErrorResponder(err),
+	)
+}
+
+// TestNewProjectRequestScope_BearerVerifyDeadlineMapsToRequestTimeout: the stream HTTP
+// server puts a deadline on the request context; when the tokens/verify call hits it,
+// the SDK error still wraps context.DeadlineExceeded, and the error returned by
+// NewProjectRequestScope must surface as HTTP 408 via HTTPCodeFrom — never as 401
+// Unauthorized stamped by the status wrapper.
+func TestNewProjectRequestScope_BearerVerifyDeadlineMapsToRequestTimeout(t *testing.T) {
+	t.Parallel()
+
+	baseCtx := requestCtxWithProjectHeader(t, "6789")
+	apiScp, mock := NewMockedAPIScopeWithConfig(t, baseCtx, func(c *config.Config) {
+		c.API.BearerProjectScope = true
+	})
+	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(baseCtx, http.MethodGet, "/", nil))
+
+	host := mock.StorageAPIHost()
+	if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
+		host = "https://" + host
+	}
+	mock.MockedHTTPTransport().RegisterResponder(
+		http.MethodGet,
+		fmt.Sprintf("%s/v2/storage/tokens/verify", host),
+		func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done() // tokens/verify blocks until the request deadline fires
+			return nil, req.Context().Err()
+		},
+	)
+
+	// A deadline on the request context, like the stream HTTP server's request timeout.
+	ctx, cancel := context.WithTimeout(baseCtx, 100*time.Millisecond)
+	defer cancel()
+
+	_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, http.StatusRequestTimeout, svcerrors.HTTPCodeFrom(err),
+		"a tokens/verify failure that hit the request deadline must map to 408, not 401")
+}
+
+// TestNewProjectRequestScope_BearerVerifyRequestCanceledMapsToClientClosed: when the
+// client disconnects, the request context is canceled and the tokens/verify call fails
+// with context.Canceled; the error from NewProjectRequestScope must surface as 499
+// (client closed request) via HTTPCodeFrom — never as 401.
+func TestNewProjectRequestScope_BearerVerifyRequestCanceledMapsToClientClosed(t *testing.T) {
+	t.Parallel()
+
+	baseCtx, pubReqScp, _ := newBearerProjectScopeRequestScope(t, "6789")
+
+	ctx, cancel := context.WithCancel(baseCtx)
+	cancel() // the client disconnected before tokens/verify answered
+
+	_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, svcerrors.HTTPCodeFrom(err),
+		"a canceled request must map to 499, not 401")
+}
+
+// TestNewProjectRequestScope_BearerVerifyTransportAndDeadlineErrors: a deadline error
+// wrapped by the SDK send path and a plain transport failure from tokens/verify keep
+// their own mapping through NewProjectRequestScope — 408 and 502 — never 401.
+func TestNewProjectRequestScope_BearerVerifyTransportAndDeadlineErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		verifyErr    error
+		expectedCode int
+	}{
+		{
+			name:         "context deadline wrapped by the SDK send path",
+			verifyErr:    fmt.Errorf(`request GET "/v2/storage/tokens/verify" failed: timeout after (deadline) 30s: %w`, context.DeadlineExceeded),
+			expectedCode: http.StatusRequestTimeout,
+		},
+		{
+			name:         "transport failure",
+			verifyErr:    fmt.Errorf(`request GET "/v2/storage/tokens/verify" failed: dial tcp: connection refused`),
+			expectedCode: http.StatusBadGateway,
+		},
+	} {
+		ctx, pubReqScp, mock := newBearerProjectScopeRequestScope(t, "6789")
+		registerVerifyErrorResponder(t, mock, tc.verifyErr)
+
+		_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
+		require.Error(t, err, tc.name)
+		assert.Equal(t, tc.expectedCode, svcerrors.HTTPCodeFrom(err),
+			"%s: tokens/verify failure must map to %d through NewProjectRequestScope, not 401", tc.name, tc.expectedCode)
+	}
 }

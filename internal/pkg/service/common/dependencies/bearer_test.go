@@ -1,7 +1,9 @@
 package dependencies
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -11,6 +13,8 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
 )
 
 // capturedRequest records the auth-relevant headers of one intercepted request.
@@ -223,10 +227,23 @@ func TestEnsureBearerPrefix(t *testing.T) {
 
 func TestBearerProjectScopeErrorStatusCode(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(assert.AnError))
+	// Credential-class upstream statuses relay as-is; MasterTokenRequiredError
+	// carries StatusCode 401, so it stays 401.
 	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(MasterTokenRequiredError{}))
+	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(statusError{http.StatusUnauthorized}))
 	assert.Equal(t, http.StatusForbidden, BearerProjectScopeErrorStatusCode(statusError{http.StatusForbidden}))
+	assert.Equal(t, http.StatusTooManyRequests, BearerProjectScopeErrorStatusCode(statusError{http.StatusTooManyRequests}))
+	// Upstream 5xx and errors without an HTTP response (status 0, transport
+	// failures) are upstream failures, not invalid credentials.
 	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(statusError{http.StatusInternalServerError}))
+	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(statusError{0}))
+	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(assert.AnError))
+	// Context errors keep their own mapping, even wrapped inside an SDK error:
+	// a request deadline must surface as 408, never as a credential 401.
+	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(context.DeadlineExceeded))
+	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(fmt.Errorf("request GET failed: timeout after (deadline) 30s: %w", context.DeadlineExceeded)))
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(context.Canceled))
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(errors.Join(errors.New("request failed"), context.Canceled)))
 }
 
 type statusError struct{ code int }

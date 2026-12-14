@@ -61,7 +61,11 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 		prjScp, err := dependencies.NewProjectDepsFromBearer(ctx, pubReqScp, tokenStr, projectID)
 		if err != nil {
 			// Wrap the failure with the mapped status, so HTTPCodeFrom returns the
-			// intended 401/403/429/502 instead of the default 500.
+			// intended 401/403/429/502 instead of the default 500. Context errors are
+			// preserved by the mapper (deadline -> 408, cancel -> 499): a status
+			// wrapper takes precedence over HTTPCodeFrom's own context checks, so the
+			// wrapper must never stamp 401 over a tokens/verify call that hit the
+			// request deadline.
 			return nil, svcerrors.WrapWithStatusCode(err, dependencies.BearerProjectScopeErrorStatusCode(err))
 		}
 		return prjScp, nil
