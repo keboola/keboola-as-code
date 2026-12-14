@@ -65,8 +65,10 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 			// preserved by the mapper (deadline -> 408, cancel -> 499): a status
 			// wrapper takes precedence over HTTPCodeFrom's own context checks, so the
 			// wrapper must never stamp 401 over a tokens/verify call that hit the
-			// request deadline.
-			return nil, svcerrors.WrapWithStatusCode(err, dependencies.BearerProjectScopeErrorStatusCode(err))
+			// request deadline. The request context is passed in as well, because the
+			// SDK rewrites an in-flight cancel to an error without %w, which
+			// errors.Is(err, context.Canceled) alone would miss.
+			return nil, svcerrors.WrapWithStatusCode(err, dependencies.BearerProjectScopeErrorStatusCode(ctx, err))
 		}
 		return prjScp, nil
 	}

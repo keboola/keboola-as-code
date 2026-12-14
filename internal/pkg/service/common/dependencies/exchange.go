@@ -211,7 +211,21 @@ func stripBearerPrefix(token string) string {
 // (upstream 5xx) and any error without an HTTP status (status 0, transport failures,
 // misconfiguration) map to 502 Bad Gateway, because they are upstream failures, not
 // invalid credentials.
-func BearerProjectScopeErrorStatusCode(err error) int {
+//
+// The request context is the authoritative source for cancel/deadline: the SDK's
+// handleSendError rewrites an in-flight context.Canceled to
+// fmt.Errorf("canceled after %s", ...) without %w, so errors.Is on the returned error
+// alone can miss it and the cancel would map to 502. Checking ctx.Err() in addition to
+// errors.Is(err, ...) covers that unwrapped case.
+func BearerProjectScopeErrorStatusCode(ctx context.Context, err error) int {
+	if ctx != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return http.StatusRequestTimeout
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return svcerrors.StatusClientClosedRequest
+		}
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return http.StatusRequestTimeout
 	}

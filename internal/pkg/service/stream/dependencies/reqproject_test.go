@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -256,6 +257,46 @@ func TestNewProjectRequestScope_BearerVerifyRequestCanceledMapsToClientClosed(t 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, svcerrors.StatusClientClosedRequest, svcerrors.HTTPCodeFrom(err),
 		"a canceled request must map to 499, not 401")
+}
+
+// TestNewProjectRequestScope_BearerVerifyInFlightCancelMapsToClientClosed: when the client
+// disconnects while tokens/verify is still in flight, the SDK's handleSendError rewrites
+// the transport's context.Canceled to fmt.Errorf("canceled after %s", ...) without %w, so
+// errors.Is(err, context.Canceled) fails on the returned error. The request context is the
+// reliable signal for the cancel; the error from NewProjectRequestScope must surface as 499
+// (client closed request) via HTTPCodeFrom — never as 502.
+func TestNewProjectRequestScope_BearerVerifyInFlightCancelMapsToClientClosed(t *testing.T) {
+	t.Parallel()
+
+	baseCtx, pubReqScp, mock := newBearerProjectScopeRequestScope(t)
+
+	host := mock.StorageAPIHost()
+	if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
+		host = "https://" + host
+	}
+	var once sync.Once
+	inFlight := make(chan struct{})
+	mock.MockedHTTPTransport().RegisterResponder(
+		http.MethodGet,
+		fmt.Sprintf("%s/v2/storage/tokens/verify", host),
+		func(req *http.Request) (*http.Response, error) {
+			once.Do(func() { close(inFlight) })
+			<-req.Context().Done() // tokens/verify blocks until the in-flight request is canceled
+			return nil, req.Context().Err()
+		},
+	)
+
+	ctx, cancel := context.WithCancelCause(baseCtx)
+	defer cancel(nil)
+	go func() {
+		<-inFlight
+		cancel(context.Canceled) // the client disconnected before tokens/verify answered
+	}()
+
+	_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
+	require.Error(t, err)
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, svcerrors.HTTPCodeFrom(err),
+		"an in-flight tokens/verify cancel must map to 499, not 502")
 }
 
 // TestNewProjectRequestScope_BearerVerifyTransportAndDeadlineErrors: a deadline error

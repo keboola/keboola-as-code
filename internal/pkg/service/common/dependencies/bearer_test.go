@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jarcoal/httpmock"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
@@ -196,7 +197,7 @@ func TestNewProjectDepsFromBearer_ProjectMismatchRejected(t *testing.T) {
 	_, err := NewProjectDepsFromBearer(ctx, m, "kbc_at_secret", 6789, WithoutMasterToken())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "does not match the requested project ID")
-	assert.Equal(t, http.StatusForbidden, BearerProjectScopeErrorStatusCode(err))
+	assert.Equal(t, http.StatusForbidden, BearerProjectScopeErrorStatusCode(ctx, err))
 }
 
 func TestNewProjectDepsFromBearer_VerifyFailure(t *testing.T) {
@@ -212,7 +213,7 @@ func TestNewProjectDepsFromBearer_VerifyFailure(t *testing.T) {
 
 	_, err := NewProjectDepsFromBearer(ctx, m, "kbc_at_secret", 6789, WithoutMasterToken())
 	require.Error(t, err)
-	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(err))
+	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(ctx, err))
 }
 
 func TestEnsureBearerPrefix(t *testing.T) {
@@ -227,23 +228,38 @@ func TestEnsureBearerPrefix(t *testing.T) {
 
 func TestBearerProjectScopeErrorStatusCode(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	// Credential-class upstream statuses relay as-is; MasterTokenRequiredError
 	// carries StatusCode 401, so it stays 401.
-	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(MasterTokenRequiredError{}))
-	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(statusError{http.StatusUnauthorized}))
-	assert.Equal(t, http.StatusForbidden, BearerProjectScopeErrorStatusCode(statusError{http.StatusForbidden}))
-	assert.Equal(t, http.StatusTooManyRequests, BearerProjectScopeErrorStatusCode(statusError{http.StatusTooManyRequests}))
+	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(ctx, MasterTokenRequiredError{}))
+	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusUnauthorized}))
+	assert.Equal(t, http.StatusForbidden, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusForbidden}))
+	assert.Equal(t, http.StatusTooManyRequests, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusTooManyRequests}))
 	// Upstream 5xx and errors without an HTTP response (status 0, transport
 	// failures) are upstream failures, not invalid credentials.
-	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(statusError{http.StatusInternalServerError}))
-	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(statusError{0}))
-	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(assert.AnError))
+	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusInternalServerError}))
+	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(ctx, statusError{0}))
+	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(ctx, assert.AnError))
 	// Context errors keep their own mapping, even wrapped inside an SDK error:
 	// a request deadline must surface as 408, never as a credential 401.
-	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(context.DeadlineExceeded))
-	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(errors.Errorf("request GET failed: timeout after (deadline) 30s: %w", context.DeadlineExceeded)))
-	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(context.Canceled))
-	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(errors.Wrap(context.Canceled, "request failed")))
+	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(ctx, context.DeadlineExceeded))
+	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(ctx, errors.Errorf("request GET failed: timeout after (deadline) 30s: %w", context.DeadlineExceeded)))
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(ctx, context.Canceled))
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(ctx, errors.Wrap(context.Canceled, "request failed")))
+
+	// An in-flight cancel is rewritten by the SDK's handleSendError to
+	// fmt.Errorf("canceled after %s", ...) without %w, so errors.Is on the error
+	// alone fails; the canceled request context must still map the error to 499.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(canceledCtx, fmt.Errorf("canceled after %s", 5*time.Millisecond)))
+	assert.Equal(t, svcerrors.StatusClientClosedRequest, BearerProjectScopeErrorStatusCode(canceledCtx, errors.Errorf(`request GET "/v2/storage/tokens/verify" failed: canceled after %s`, 5*time.Millisecond)))
+	// Same for a request deadline hit mid-flight: 408, never a credential 401.
+	deadlineCtx, cancelDeadline := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelDeadline()
+	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(deadlineCtx, fmt.Errorf("timeout after %s", 30*time.Second)))
+	// A live context does not mask a credential-class status carried by the error.
+	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusUnauthorized}))
 }
 
 type statusError struct{ code int }
