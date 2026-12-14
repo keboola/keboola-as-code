@@ -73,9 +73,10 @@ func ExchangeProgrammaticToken(ctx context.Context, prjScp projectScopeDeps, saT
 	}
 
 	// Mirror the telemetry the legacy verify path sets, so programmatic-token
-	// requests get the same project/token attributes in traces.
+	// requests get the same project/token attributes in traces. The exchanged
+	// token belongs to the target project named by projectID.
 	token := *res.Token
-	ctx = setProjectScopeTelemetry(ctx, token)
+	ctx = setProjectScopeTelemetry(ctx, token, projectID)
 
 	return newProjectScope(ctx, prjScp, token, opts...)
 }
@@ -91,7 +92,10 @@ func ExchangeProgrammaticToken(ctx context.Context, prjScp projectScopeDeps, saT
 // a client-level header applied to every request the client sends.
 //
 // The master-token requirement is read from the verified token detail, exactly as in
-// NewProjectDeps. The exchange path stays available for the steps of M2.5-14.
+// NewProjectDeps. The verified token detail must belong to the requested project
+// (token.Owner.ID == projectID); a mismatch is rejected, so the project ID, project
+// name, organization, and telemetry can never diverge. The exchange path stays
+// available for the steps of M2.5-14.
 func NewProjectDepsFromBearer(
 	ctx context.Context,
 	prjScp projectScopeDeps,
@@ -122,7 +126,18 @@ func NewProjectDepsFromBearer(
 		return nil, err
 	}
 
-	ctx = setProjectScopeTelemetry(ctx, *token)
+	// tokens/verify called with the X-KBC-ProjectId header must return the token
+	// detail for the requested project (token.Owner.ID == projectID). A mismatch
+	// would make the scope act in one project while telemetry attributes the
+	// request to another, so reject it instead of building the scope.
+	if token.Owner.ID != projectID {
+		return nil, svcerrors.WrapWithStatusCode(
+			errors.Errorf("verified token owner project ID %d does not match the requested project ID %d", token.Owner.ID, projectID),
+			http.StatusForbidden,
+		)
+	}
+
+	ctx = setProjectScopeTelemetry(ctx, *token, projectID)
 
 	prjScp.Logger().Debugf(ctx, "Bearer token is valid.")
 

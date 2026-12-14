@@ -76,7 +76,7 @@ func NewProjectDeps(ctx context.Context, prjScp projectScopeDeps, tokenStr strin
 		return nil, err
 	}
 
-	ctx = setProjectScopeTelemetry(ctx, *token)
+	ctx = setProjectScopeTelemetry(ctx, *token, 0)
 
 	prjScp.Logger().Debugf(ctx, "Storage API token is valid.")
 	prjScp.Logger().Debugf(ctx, `Project id: "%d", project name: "%s".`, token.ProjectID(), token.ProjectName())
@@ -86,23 +86,35 @@ func NewProjectDeps(ctx context.Context, prjScp projectScopeDeps, tokenStr strin
 
 // setProjectScopeTelemetry records project/token attributes on the context and the
 // request span once the token is known. Shared by the legacy verify path
-// (NewProjectDeps) and the programmatic-token exchange path (ExchangeProgrammaticToken)
-// so both produce identical telemetry.
-func setProjectScopeTelemetry(ctx context.Context, token keboola.Token) context.Context {
+// (NewProjectDeps) and the programmatic-token paths (ExchangeProgrammaticToken,
+// NewProjectDepsFromBearer) so all produce identical telemetry. projectID is the
+// explicit target project (e.g. from the X-KBC-ProjectId header); zero means the
+// project is derived from the token itself. When an explicit project ID is given,
+// it is used for the project attributes and the owner's name is not reported as the
+// target project's name.
+func setProjectScopeTelemetry(ctx context.Context, token keboola.Token, projectID int) context.Context {
+	if projectID <= 0 {
+		projectID = token.Owner.ID
+	}
 	ctx = ctxattr.ContextWith(
 		ctx,
-		attribute.String("projectId", cast.ToString(token.Owner.ID)),
+		attribute.String("projectId", cast.ToString(projectID)),
 		attribute.String("tokenId", token.ID),
 	)
 
 	if reqSpan, _ := middleware.RequestSpan(ctx); reqSpan != nil {
-		reqSpan.SetAttributes(
-			attribute.String("keboola.project.id", cast.ToString(token.Owner.ID)),
-			attribute.String("keboola.project.name", token.Owner.Name),
+		attrs := []attribute.KeyValue{
+			attribute.String("keboola.project.id", cast.ToString(projectID)),
 			attribute.String("keboola.storage.token.id", token.ID),
 			attribute.String("keboola.storage.token.description", token.Description),
 			attribute.Bool("keboola.storage.token.is_master", token.IsMaster),
-		)
+		}
+		if projectID == token.Owner.ID {
+			// Only the token owner's own name is the project's name; for an explicit
+			// target project the owner's name must not be used.
+			attrs = append(attrs, attribute.String("keboola.project.name", token.Owner.Name))
+		}
+		reqSpan.SetAttributes(attrs...)
 	}
 
 	return ctx

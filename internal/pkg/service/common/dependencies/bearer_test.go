@@ -42,13 +42,13 @@ func headerRecorder(rec *sync.Map, body string) httpmock.Responder {
 }
 
 // bearerTokenDetail is the token detail returned by the mocked tokens/verify. Its owner
-// project (111) deliberately differs from the X-KBC-ProjectId used in the tests, so the
-// tests prove the project comes from the header, not from the token detail.
-func bearerTokenDetail() keboola.Token {
+// project matches the X-KBC-ProjectId used in the tests, as Connection returns the token
+// detail for the requested project; NewProjectDepsFromBearer rejects a mismatch.
+func bearerTokenDetail(projectID int) keboola.Token {
 	return keboola.Token{
 		ID:       "token-bearer-1",
 		IsMaster: true,
-		Owner:    keboola.TokenOwner{ID: 111, Name: "Project 111"},
+		Owner:    keboola.TokenOwner{ID: projectID, Name: fmt.Sprintf("Project %d", projectID)},
 	}
 }
 
@@ -75,8 +75,9 @@ func TestNewProjectDepsFromBearer_SendsBearerAndProjectOnEveryRequest(t *testing
 	ctx := t.Context()
 	m := NewMocked(t, ctx)
 
+	const projectID = 6789
 	var rec sync.Map
-	registerBearerVerifyResponder(t, m, &rec, bearerTokenDetail())
+	registerBearerVerifyResponder(t, m, &rec, bearerTokenDetail(projectID))
 	// The SDK resolves cross-service base URLs from the Storage API index, so the index
 	// must advertise the queue and scheduler services for the calls below (the default
 	// mocked index already does).
@@ -84,11 +85,10 @@ func TestNewProjectDepsFromBearer_SendsBearerAndProjectOnEveryRequest(t *testing
 	m.MockedHTTPTransport().RegisterResponder(http.MethodGet, `=~^https://queue\.mocked\.transport\.http/`, headerRecorder(&rec, `[]`))
 	m.MockedHTTPTransport().RegisterResponder(http.MethodGet, `=~^https://scheduler\.mocked\.transport\.http/`, headerRecorder(&rec, `[]`))
 
-	const projectID = 6789
 	scope, err := NewProjectDepsFromBearer(ctx, m, "kbc_at_secret", projectID, WithoutMasterToken())
 	require.NoError(t, err)
 
-	// The project comes from the X-KBC-ProjectId value, not from the token detail (111).
+	// The project comes from the X-KBC-ProjectId value.
 	assert.Equal(t, keboola.ProjectID(projectID), scope.ProjectID())
 
 	// Storage API call.
@@ -119,7 +119,7 @@ func TestNewProjectDepsFromBearer_AcceptsAuthorizationHeaderValue(t *testing.T) 
 	m := NewMocked(t, ctx)
 
 	var rec sync.Map
-	registerBearerVerifyResponder(t, m, &rec, bearerTokenDetail())
+	registerBearerVerifyResponder(t, m, &rec, bearerTokenDetail(6789))
 
 	scope, err := NewProjectDepsFromBearer(ctx, m, "Bearer kbc_pat_secret", 6789, WithoutMasterToken())
 	require.NoError(t, err)
@@ -162,7 +162,7 @@ func TestNewProjectDepsFromBearer_MasterTokenRequired(t *testing.T) {
 	m := NewMocked(t, ctx)
 
 	var rec sync.Map
-	nonMaster := bearerTokenDetail()
+	nonMaster := bearerTokenDetail(6789)
 	nonMaster.IsMaster = false
 	registerBearerVerifyResponder(t, m, &rec, nonMaster)
 
@@ -175,6 +175,24 @@ func TestNewProjectDepsFromBearer_MasterTokenRequired(t *testing.T) {
 	scope, err := NewProjectDepsFromBearer(ctx, m, "kbc_at_secret", 6789, WithoutMasterToken())
 	require.NoError(t, err)
 	assert.Equal(t, keboola.ProjectID(6789), scope.ProjectID())
+}
+
+// TestNewProjectDepsFromBearer_ProjectMismatchRejected: when tokens/verify called with
+// X-KBC-ProjectId returns a token detail whose owner project differs from the requested
+// project, the mismatch is rejected instead of building a scope whose telemetry would
+// attribute the request to the wrong project.
+func TestNewProjectDepsFromBearer_ProjectMismatchRejected(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := NewMocked(t, ctx)
+
+	var rec sync.Map
+	registerBearerVerifyResponder(t, m, &rec, bearerTokenDetail(111))
+
+	_, err := NewProjectDepsFromBearer(ctx, m, "kbc_at_secret", 6789, WithoutMasterToken())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not match the requested project ID")
+	assert.Equal(t, http.StatusForbidden, BearerProjectScopeErrorStatusCode(err))
 }
 
 func TestNewProjectDepsFromBearer_VerifyFailure(t *testing.T) {

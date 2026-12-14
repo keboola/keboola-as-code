@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver/middleware"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
 )
@@ -88,9 +89,9 @@ func TestResolveProjectScope_BearerProjectScope(t *testing.T) {
 
 	assert.True(t, apiScp.BearerProjectScope())
 
-	// tokens/verify called with the bearer answers with a master token detail whose
-	// owner project (12345) differs from the X-KBC-ProjectId header (6789).
-	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: true, Owner: keboola.TokenOwner{ID: 12345, Name: "Project 12345"}})
+	// tokens/verify called with the bearer answers with a master token detail for the
+	// requested project (owner project 6789 == the X-KBC-ProjectId header).
+	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: true, Owner: keboola.TokenOwner{ID: 6789, Name: "Project 6789"}})
 
 	prjReqScp, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
 	require.NoError(t, err)
@@ -107,9 +108,78 @@ func TestResolveProjectScope_BearerProjectScopeMasterTokenRequired(t *testing.T)
 	})
 	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
-	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: false, Owner: keboola.TokenOwner{ID: 12345, Name: "Project 12345"}})
+	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: false, Owner: keboola.TokenOwner{ID: 6789, Name: "Project 6789"}})
 
 	_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
 	require.Error(t, err)
 	assert.Equal(t, "a master token of a project administrator is required", err.Error())
+	assert.Equal(t, http.StatusUnauthorized, svcerrors.HTTPCodeFrom(err), "the mapped status must reach the response, not default to 500")
+}
+
+// registerVerifyStatusResponder mocks tokens/verify to answer with the given HTTP status,
+// as Connection would for an invalid token (401), no project access (403), rate limiting
+// (429), or an upstream failure (500).
+func registerVerifyStatusResponder(t *testing.T, mock Mocked, status int) {
+	t.Helper()
+	host := mock.StorageAPIHost()
+	if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
+		host = "https://" + host
+	}
+	mock.MockedHTTPTransport().RegisterResponder(
+		http.MethodGet,
+		fmt.Sprintf("%s/v2/storage/tokens/verify", host),
+		httpmock.NewJsonResponderOrPanic(status, map[string]string{"error": fmt.Sprintf("status %d", status)}),
+	)
+}
+
+// newBearerProjectScopeRequestScope builds a NewProjectRequestScope call with the bearer
+// project-scope builder enabled and the given X-KBC-ProjectId header.
+func newBearerProjectScopeRequestScope(t *testing.T, projectID string) (context.Context, PublicRequestScope, Mocked) {
+	t.Helper()
+	ctx := requestCtxWithProjectHeader(t, projectID)
+	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
+		c.API.BearerProjectScope = true
+	})
+	return ctx, NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)), mock
+}
+
+// TestNewProjectRequestScope_BearerErrorStatusMapped: failures from the bearer builder
+// pass through NewProjectRequestScope wrapped with the status from
+// BearerProjectScopeErrorStatusCode, so HTTPCodeFrom returns the intended 401/403/429/502
+// instead of the default 500.
+func TestNewProjectRequestScope_BearerErrorStatusMapped(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		upstreamStatus int
+		expectedCode   int
+	}{
+		{http.StatusUnauthorized, http.StatusUnauthorized},
+		{http.StatusForbidden, http.StatusForbidden},
+		{http.StatusTooManyRequests, http.StatusTooManyRequests},
+		{http.StatusInternalServerError, http.StatusBadGateway},
+	} {
+		ctx, pubReqScp, mock := newBearerProjectScopeRequestScope(t, "6789")
+		registerVerifyStatusResponder(t, mock, tc.upstreamStatus)
+
+		_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
+		require.Error(t, err)
+		assert.Equal(t, tc.expectedCode, svcerrors.HTTPCodeFrom(err),
+			"upstream tokens/verify status %d must map to %d through NewProjectRequestScope", tc.upstreamStatus, tc.expectedCode)
+	}
+}
+
+// TestNewProjectRequestScope_BearerProjectMismatchStatus: a tokens/verify detail whose
+// owner project differs from the X-KBC-ProjectId header is rejected, and the mapped status
+// (403) reaches the response through NewProjectRequestScope.
+func TestNewProjectRequestScope_BearerProjectMismatchStatus(t *testing.T) {
+	t.Parallel()
+
+	ctx, pubReqScp, mock := newBearerProjectScopeRequestScope(t, "6789")
+	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: true, Owner: keboola.TokenOwner{ID: 111, Name: "Project 111"}})
+
+	_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not match the requested project ID")
+	assert.Equal(t, http.StatusForbidden, svcerrors.HTTPCodeFrom(err))
 }

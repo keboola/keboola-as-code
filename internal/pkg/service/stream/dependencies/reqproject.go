@@ -58,7 +58,13 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 	// tokens/verify with the X-KBC-ProjectId header; the resulting scope sends
 	// Authorization: Bearer ... and X-KBC-ProjectId on every outgoing request.
 	if pubReqScp.BearerProjectScope() {
-		return dependencies.NewProjectDepsFromBearer(ctx, pubReqScp, tokenStr, projectID)
+		prjScp, err := dependencies.NewProjectDepsFromBearer(ctx, pubReqScp, tokenStr, projectID)
+		if err != nil {
+			// Wrap the failure with the mapped status, so HTTPCodeFrom returns the
+			// intended 401/403/429/502 instead of the default 500.
+			return nil, svcerrors.WrapWithStatusCode(err, dependencies.BearerProjectScopeErrorStatusCode(err))
+		}
+		return prjScp, nil
 	}
 
 	return dependencies.ExchangeProgrammaticToken(ctx, pubReqScp, pubReqScp.KubernetesTokenPath(), tokenStr, projectID)
