@@ -55,6 +55,12 @@ type API struct {
 	// programmatic tokens (kbc_at_*/kbc_pat_*) are exchanged for the project's Storage
 	// token via Connection's auth-bridge; empty disables programmatic-token support.
 	KubernetesTokenPath string `configKey:"kubernetesTokenPath" configUsage:"Path to a projected Kubernetes ServiceAccount token enabling programmatic-token (kbc_at_*/kbc_pat_*) exchange; empty disables it."`
+	// BearerProjectScope selects the second project-scope builder for programmatic tokens
+	// (kbc_at_*/kbc_pat_*): the bearer is verified via tokens/verify called with the bearer
+	// and the X-KBC-ProjectId header, and the project scope then sends both headers on every
+	// outgoing request, instead of exchanging the token via the auth-bridge. Off by default;
+	// when off, the exchange path is used unchanged.
+	BearerProjectScope bool `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; off by default."`
 }
 
 func New() Config {

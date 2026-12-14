@@ -3,12 +3,15 @@ package dependencies
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver/middleware"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
@@ -75,6 +78,132 @@ func ExchangeProgrammaticToken(ctx context.Context, prjScp projectScopeDeps, saT
 	ctx = setProjectScopeTelemetry(ctx, token)
 
 	return newProjectScope(ctx, prjScp, token, opts...)
+}
+
+// NewProjectDepsFromBearer builds a ProjectScope from a bearer token and an explicit
+// project ID, without the auth-bridge exchange used by ExchangeProgrammaticToken.
+//
+// The bearer is verified via the Storage API tokens/verify endpoint, called with the
+// bearer itself (sent as the Authorization header by the SDK) and the X-KBC-ProjectId
+// header. The returned authorized API then sends both headers on every request,
+// including the requests to the other services the SDK knows (queue, scheduler, ...):
+// the SDK sets Authorization from the "Bearer " token value, and the project header is
+// a client-level header applied to every request the client sends.
+//
+// The master-token requirement is read from the verified token detail, exactly as in
+// NewProjectDeps. The exchange path stays available for the steps of M2.5-14.
+func NewProjectDepsFromBearer(
+	ctx context.Context,
+	prjScp projectScopeDeps,
+	bearerToken string,
+	projectID int,
+	opts ...ProjectScopeOption,
+) (v ProjectScope, err error) {
+	ctx, span := prjScp.Telemetry().Tracer().Start(ctx, "keboola.go.common.dependencies.NewProjectDepsFromBearer")
+	defer span.End(&err)
+
+	if projectID <= 0 {
+		return nil, errors.Errorf("invalid project ID %d: must be a positive integer", projectID)
+	}
+	bearer := ensureBearerPrefix(bearerToken)
+	if bearer == "" {
+		return nil, errors.New("bearer token must not be empty")
+	}
+
+	// Verify the bearer via tokens/verify, with the target project named in the header.
+	httpClient := prjScp.HTTPClient().WithHeader(middleware.ProjectIDHeader, strconv.Itoa(projectID))
+	publicAPI := keboola.NewPublicAPIFromIndex(
+		prjScp.StorageAPIHost(),
+		prjScp.KeboolaPublicAPI().Index(),
+		keboola.WithClient(&httpClient),
+	)
+	token, err := publicAPI.VerifyTokenRequest(bearer).Send(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx = setProjectScopeTelemetry(ctx, *token)
+
+	prjScp.Logger().Debugf(ctx, "Bearer token is valid.")
+
+	return newBearerProjectScope(ctx, prjScp, *token, bearer, projectID, opts...)
+}
+
+// newBearerProjectScope builds the project scope from an already-verified bearer token
+// detail. The master-token requirement is read from the token detail, as today.
+func newBearerProjectScope(
+	ctx context.Context,
+	prjScp projectScopeDeps,
+	token keboola.Token,
+	bearer string,
+	projectID int,
+	opts ...ProjectScopeOption,
+) (*projectScope, error) {
+	cfg := newProjectConfig(opts)
+
+	// Require master token
+	if !cfg.withoutMasterToken && !token.IsMaster {
+		return nil, MasterTokenRequiredError{}
+	}
+
+	// The client-level project header is sent with every request the SDK makes, to every
+	// service (Storage, queue, scheduler, ...); the SDK itself sends the bearer as the
+	// Authorization header on every request.
+	httpClient := prjScp.HTTPClient().WithHeader(middleware.ProjectIDHeader, strconv.Itoa(projectID))
+	api, err := keboola.NewAuthorizedAPI(ctx, prjScp.StorageAPIHost(), bearer, keboola.WithClient(&httpClient), keboola.WithOnSuccessTimeout(3*time.Minute))
+	if err != nil {
+		return nil, err
+	}
+	v := &projectScope{
+		token:             token,
+		projectID:         keboola.ProjectID(projectID),
+		projectFeatures:   token.Owner.Features.ToMap(),
+		keboolaProjectAPI: api,
+	}
+
+	return v, nil
+}
+
+// ensureBearerPrefix returns the token with exactly one "Bearer " scheme prefix, as the
+// SDK requires to send it as the Authorization header (api_request.go checks the exact
+// case-sensitive prefix). A raw token, a header value, and an already-prefixed value all
+// normalize to the same result.
+func ensureBearerPrefix(token string) string {
+	stripped := stripBearerPrefix(token)
+	if stripped == "" || strings.EqualFold(stripped, "bearer") {
+		return ""
+	}
+	return "Bearer " + stripped
+}
+
+// stripBearerPrefix removes a single optional "Bearer " scheme prefix (case-insensitive)
+// and surrounding whitespace from the token value.
+func stripBearerPrefix(token string) string {
+	token = strings.TrimSpace(token)
+	if len(token) >= len("bearer ") && strings.EqualFold(token[:len("bearer ")], "bearer ") {
+		return strings.TrimSpace(token[len("bearer "):])
+	}
+	return token
+}
+
+// BearerProjectScopeErrorStatusCode maps a NewProjectDepsFromBearer error to the HTTP
+// status a service should return to its caller: a tokens/verify failure relays its own
+// status when it describes the caller's credential (401 invalid token, 403 no project
+// access, 429 rate-limited, else 502); any other error (misconfiguration, project-scope
+// construction) maps to 401 Unauthorized.
+func BearerProjectScopeErrorStatusCode(err error) int {
+	var statusCoder interface{ StatusCode() int }
+	if errors.As(err, &statusCoder) {
+		switch status := statusCoder.StatusCode(); status {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+			return status
+		case 0:
+			return http.StatusUnauthorized
+		default:
+			return http.StatusBadGateway
+		}
+	}
+	return http.StatusUnauthorized
 }
 
 // connectionURL turns a bare Storage API host into a resolver base URL with a

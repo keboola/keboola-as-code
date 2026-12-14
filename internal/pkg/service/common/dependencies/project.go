@@ -19,7 +19,11 @@ import (
 
 // projectScope dependencies container implements ProjectScope interface.
 type projectScope struct {
-	token             keboola.Token
+	token keboola.Token
+	// projectID is the explicit project the scope acts in. Zero means the project
+	// is derived from the token itself (a legacy Storage token is project-scoped);
+	// a non-zero value comes from the X-KBC-ProjectId header of a bearer request.
+	projectID         keboola.ProjectID
 	projectFeatures   keboola.FeaturesMap
 	keboolaProjectAPI *keboola.AuthorizedAPI
 }
@@ -150,6 +154,9 @@ func (v *projectScope) FileStorageProvider() string {
 
 func (v *projectScope) ProjectID() keboola.ProjectID {
 	v.check()
+	if v.projectID != 0 {
+		return v.projectID
+	}
 	return keboola.ProjectID(v.token.ProjectID())
 }
 
