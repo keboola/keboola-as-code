@@ -22,11 +22,11 @@ import (
 )
 
 // requestCtxWithProjectHeader returns a context carrying an in-flight HTTP request
-// with the given X-KBC-ProjectId header, as the RequestInfo middleware would set up.
-func requestCtxWithProjectHeader(t *testing.T, projectID string) (ctx context.Context) {
+// with the X-KBC-ProjectId header set to 6789, as the RequestInfo middleware would set up.
+func requestCtxWithProjectHeader(t *testing.T) (ctx context.Context) {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-	req.Header.Set(middleware.ProjectIDHeader, projectID)
+	req.Header.Set(middleware.ProjectIDHeader, "6789")
 	middleware.RequestInfo()(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		ctx = r.Context()
 	})).ServeHTTP(httptest.NewRecorder(), req)
@@ -39,7 +39,7 @@ func requestCtxWithProjectHeader(t *testing.T, projectID string) (ctx context.Co
 // (which fails here because no ServiceAccount token path is configured).
 func TestResolveProjectScope_BearerProjectScopeOffByDefault(t *testing.T) {
 	t.Parallel()
-	ctx := requestCtxWithProjectHeader(t, "6789")
+	ctx := requestCtxWithProjectHeader(t)
 	apiScp, _ := NewMockedAPIScope(t, ctx)
 	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
@@ -83,7 +83,7 @@ func registerVerifyDetailResponder(t *testing.T, mock Mocked, detail keboola.Tok
 // project from the header.
 func TestResolveProjectScope_BearerProjectScope(t *testing.T) {
 	t.Parallel()
-	ctx := requestCtxWithProjectHeader(t, "6789")
+	ctx := requestCtxWithProjectHeader(t)
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
 	})
@@ -104,7 +104,7 @@ func TestResolveProjectScope_BearerProjectScope(t *testing.T) {
 // keeps the stream master-token requirement, read from the verified token detail.
 func TestResolveProjectScope_BearerProjectScopeMasterTokenRequired(t *testing.T) {
 	t.Parallel()
-	ctx := requestCtxWithProjectHeader(t, "6789")
+	ctx := requestCtxWithProjectHeader(t)
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
 	})
@@ -138,7 +138,7 @@ func registerVerifyStatusResponder(t *testing.T, mock Mocked, status int) {
 // project-scope builder enabled and the X-KBC-ProjectId header set to 6789.
 func newBearerProjectScopeRequestScope(t *testing.T) (context.Context, PublicRequestScope, Mocked) {
 	t.Helper()
-	ctx := requestCtxWithProjectHeader(t, "6789")
+	ctx := requestCtxWithProjectHeader(t)
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
 	})
@@ -209,7 +209,7 @@ func registerVerifyErrorResponder(t *testing.T, mock Mocked, err error) {
 func TestNewProjectRequestScope_BearerVerifyDeadlineMapsToRequestTimeout(t *testing.T) {
 	t.Parallel()
 
-	baseCtx := requestCtxWithProjectHeader(t, "6789")
+	baseCtx := requestCtxWithProjectHeader(t)
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, baseCtx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
 	})
