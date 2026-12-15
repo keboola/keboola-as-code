@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
@@ -166,7 +165,7 @@ func newResolverDeps(t *testing.T, status int, body string) (Mocked, string) {
 	}))
 	t.Cleanup(server.Close)
 
-	saTokenPath := filepath.Join(t.TempDir(), "token")
+	saTokenPath := filesystem.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(saTokenPath, []byte("sa-jwt"), 0o600))
 
 	return NewMocked(t, t.Context(), WithMockedStorageAPIHost(server.URL)), saTokenPath
