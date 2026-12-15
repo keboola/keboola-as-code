@@ -7,8 +7,6 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/client"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/client/trace"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/client/trace/otel"
-	"go.opentelemetry.io/contrib/propagators/b3"
-	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
 )
@@ -76,13 +74,7 @@ func New(opts ...Option) client.Client {
 			conf.telemetry.TracerProvider(),
 			conf.telemetry.MeterProvider(),
 			otel.WithRedactedHeaders("X-StorageAPI-Token", "X-KBC-ManageApiToken", "X-Kubernetes-Authorization"),
-			otel.WithPropagators(
-				// B3 is kept for callees that still read only B3.
-				propagation.NewCompositeTextMapPropagator(
-					propagation.TraceContext{},
-					b3.New(b3.WithInjectEncoding(b3.B3MultipleHeader)),
-				),
-			),
+			otel.WithPropagators(propagator()),
 		)
 	}
 
