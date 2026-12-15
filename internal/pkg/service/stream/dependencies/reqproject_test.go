@@ -69,13 +69,8 @@ func registerVerifyDetailResponder(t *testing.T, mock Mocked, detail keboola.Tok
 			return resp, nil
 		},
 	)
-	// The authorized API built by the bearer project-scope builder reloads the Storage
-	// API index (without components) on the same mocked transport.
-	mock.MockedHTTPTransport().RegisterResponder(
-		http.MethodGet,
-		fmt.Sprintf("%s/v2/storage/?exclude=components", host),
-		httpmock.NewJsonResponderOrPanic(http.StatusOK, &keboola.Index{Services: keboola.Services{}, Features: keboola.Features{}}),
-	)
+	// No index mock here: the bearer project-scope builder reuses the public API that
+	// verified the token, so it does not reload GET /v2/storage/?exclude=components.
 }
 
 // TestResolveProjectScope_BearerProjectScope covers the second project-scope builder
@@ -117,6 +112,60 @@ func TestResolveProjectScope_BearerProjectScopeMasterTokenRequired(t *testing.T)
 	require.Error(t, err)
 	assert.Equal(t, "a master token of a project administrator is required", err.Error())
 	assert.Equal(t, http.StatusUnauthorized, svcerrors.HTTPCodeFrom(err), "the mapped status must reach the response, not default to 500")
+}
+
+// requestCtxWithoutProjectHeader returns a context carrying an in-flight HTTP request
+// without the X-KBC-ProjectId header, as a legacy-token client would send.
+func requestCtxWithoutProjectHeader(t *testing.T) (ctx context.Context) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	middleware.RequestInfo()(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		ctx = r.Context()
+	})).ServeHTTP(httptest.NewRecorder(), req)
+	require.NotNil(t, ctx)
+	return ctx
+}
+
+// registerIndexResponder mocks the Storage API index reload (without components) that
+// the legacy verify path performs when it builds the authorized API. The bearer
+// project-scope builder does not need it: it reuses the public API that verified the token.
+func registerIndexResponder(t *testing.T, mock Mocked) {
+	t.Helper()
+	host := mock.StorageAPIHost()
+	if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
+		host = "https://" + host
+	}
+	mock.MockedHTTPTransport().RegisterResponder(
+		http.MethodGet,
+		fmt.Sprintf("%s/v2/storage/?exclude=components", host),
+		httpmock.NewJsonResponderOrPanic(http.StatusOK, &keboola.Index{Services: keboola.Services{}, Features: keboola.Features{}}),
+	)
+}
+
+// TestResolveProjectScope_BearerProjectScopeLegacyToken: with BearerProjectScope
+// enabled, a legacy Storage token (not kbc_at_*/kbc_pat_*) and no X-KBC-ProjectId
+// header still takes the normal verify path — enabling the flag cannot break
+// legacy-token authentication.
+func TestResolveProjectScope_BearerProjectScopeLegacyToken(t *testing.T) {
+	t.Parallel()
+	ctx := requestCtxWithoutProjectHeader(t)
+	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
+		c.API.BearerProjectScope = true
+	})
+	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
+
+	assert.True(t, apiScp.BearerProjectScope())
+	assert.Empty(t, middleware.ProjectIDFromHeader(ctx), "this request carries no X-KBC-ProjectId header")
+
+	// The legacy token is verified via tokens/verify and the project comes from the
+	// token detail itself (owner project 4321). The legacy path then reloads the Storage
+	// API index to build the authorized API.
+	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-legacy-1", IsMaster: true, Owner: keboola.TokenOwner{ID: 4321, Name: "Project 4321"}})
+	registerIndexResponder(t, mock)
+
+	prjReqScp, err := NewProjectRequestScope(ctx, pubReqScp, "legacy-storage-token")
+	require.NoError(t, err)
+	assert.Equal(t, keboola.ProjectID(4321), prjReqScp.ProjectID(), "the project comes from the legacy token itself")
 }
 
 // registerVerifyStatusResponder mocks tokens/verify to answer with the given HTTP status,

@@ -146,6 +146,9 @@ func TestNewProjectDepsFromBearer_InvalidProjectID(t *testing.T) {
 		_, err := NewProjectDepsFromBearer(ctx, m, "kbc_at_secret", pid)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid project ID")
+		// Input-validation failures are client errors (400), not upstream 5xx.
+		assert.Equal(t, http.StatusBadRequest, BearerProjectScopeErrorStatusCode(ctx, err))
+		assert.Equal(t, http.StatusBadRequest, svcerrors.HTTPCodeFrom(err))
 	}
 }
 
@@ -158,6 +161,9 @@ func TestNewProjectDepsFromBearer_EmptyToken(t *testing.T) {
 		_, err := NewProjectDepsFromBearer(ctx, m, token, 6789)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "bearer token must not be empty")
+		// Input-validation failures are client errors (400), not upstream 5xx.
+		assert.Equal(t, http.StatusBadRequest, BearerProjectScopeErrorStatusCode(ctx, err))
+		assert.Equal(t, http.StatusBadRequest, svcerrors.HTTPCodeFrom(err))
 	}
 }
 
@@ -235,6 +241,8 @@ func TestBearerProjectScopeErrorStatusCode(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusUnauthorized}))
 	assert.Equal(t, http.StatusForbidden, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusForbidden}))
 	assert.Equal(t, http.StatusTooManyRequests, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusTooManyRequests}))
+	// Client errors (400) relay as-is, matching StorageTokenExchangeError.ClientStatusCode().
+	assert.Equal(t, http.StatusBadRequest, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusBadRequest}))
 	// Upstream 5xx and errors without an HTTP response (status 0, transport
 	// failures) are upstream failures, not invalid credentials.
 	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusInternalServerError}))
@@ -261,6 +269,12 @@ func TestBearerProjectScopeErrorStatusCode(t *testing.T) {
 	assert.Equal(t, http.StatusRequestTimeout, BearerProjectScopeErrorStatusCode(deadlineCtx, errors.Errorf("timeout after %s", 30*time.Second)))
 	// A live context does not mask a credential-class status carried by the error.
 	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(ctx, statusError{http.StatusUnauthorized}))
+	// ...and a late cancel/deadline on the context does not override a definitive
+	// status carried by the error either: the error is checked before ctx.Err().
+	assert.Equal(t, http.StatusUnauthorized, BearerProjectScopeErrorStatusCode(canceledCtx, statusError{http.StatusUnauthorized}))
+	assert.Equal(t, http.StatusForbidden, BearerProjectScopeErrorStatusCode(canceledCtx, statusError{http.StatusForbidden}))
+	assert.Equal(t, http.StatusBadRequest, BearerProjectScopeErrorStatusCode(deadlineCtx, statusError{http.StatusBadRequest}))
+	assert.Equal(t, http.StatusBadGateway, BearerProjectScopeErrorStatusCode(canceledCtx, statusError{http.StatusInternalServerError}))
 }
 
 type statusError struct{ code int }

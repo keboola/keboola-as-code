@@ -19,11 +19,7 @@ import (
 
 // projectScope dependencies container implements ProjectScope interface.
 type projectScope struct {
-	token keboola.Token
-	// projectID is the explicit project the scope acts in. Zero means the project
-	// is derived from the token itself (a legacy Storage token is project-scoped);
-	// a non-zero value comes from the X-KBC-ProjectId header of a bearer request.
-	projectID         keboola.ProjectID
+	token             keboola.Token
 	projectFeatures   keboola.FeaturesMap
 	keboolaProjectAPI *keboola.AuthorizedAPI
 }
@@ -76,7 +72,7 @@ func NewProjectDeps(ctx context.Context, prjScp projectScopeDeps, tokenStr strin
 		return nil, err
 	}
 
-	ctx = setProjectScopeTelemetry(ctx, *token, 0)
+	ctx = setProjectScopeTelemetry(ctx, *token)
 
 	prjScp.Logger().Debugf(ctx, "Storage API token is valid.")
 	prjScp.Logger().Debugf(ctx, `Project id: "%d", project name: "%s".`, token.ProjectID(), token.ProjectName())
@@ -87,15 +83,12 @@ func NewProjectDeps(ctx context.Context, prjScp projectScopeDeps, tokenStr strin
 // setProjectScopeTelemetry records project/token attributes on the context and the
 // request span once the token is known. Shared by the legacy verify path
 // (NewProjectDeps) and the programmatic-token paths (ExchangeProgrammaticToken,
-// NewProjectDepsFromBearer) so all produce identical telemetry. projectID is the
-// explicit target project (e.g. from the X-KBC-ProjectId header); zero means the
-// project is derived from the token itself. When an explicit project ID is given,
-// it is used for the project attributes and the owner's name is not reported as the
-// target project's name.
-func setProjectScopeTelemetry(ctx context.Context, token keboola.Token, projectID int) context.Context {
-	if projectID <= 0 {
-		projectID = token.Owner.ID
-	}
+// NewProjectDepsFromBearer) so all produce identical telemetry. The project always
+// comes from the token itself (token.ProjectID() == token.Owner.ID); the bearer and
+// exchange paths reject a token whose owner project does not match the requested
+// project before building the scope, so the attributes can never diverge.
+func setProjectScopeTelemetry(ctx context.Context, token keboola.Token) context.Context {
+	projectID := token.ProjectID()
 	ctx = ctxattr.ContextWith(
 		ctx,
 		attribute.String("projectId", cast.ToString(projectID)),
@@ -103,18 +96,13 @@ func setProjectScopeTelemetry(ctx context.Context, token keboola.Token, projectI
 	)
 
 	if reqSpan, _ := middleware.RequestSpan(ctx); reqSpan != nil {
-		attrs := []attribute.KeyValue{
+		reqSpan.SetAttributes(
 			attribute.String("keboola.project.id", cast.ToString(projectID)),
 			attribute.String("keboola.storage.token.id", token.ID),
 			attribute.String("keboola.storage.token.description", token.Description),
 			attribute.Bool("keboola.storage.token.is_master", token.IsMaster),
-		}
-		if projectID == token.Owner.ID {
-			// Only the token owner's own name is the project's name; for an explicit
-			// target project the owner's name must not be used.
-			attrs = append(attrs, attribute.String("keboola.project.name", token.Owner.Name))
-		}
-		reqSpan.SetAttributes(attrs...)
+			attribute.String("keboola.project.name", token.Owner.Name),
+		)
 	}
 
 	return ctx
@@ -166,9 +154,6 @@ func (v *projectScope) FileStorageProvider() string {
 
 func (v *projectScope) ProjectID() keboola.ProjectID {
 	v.check()
-	if v.projectID != 0 {
-		return v.projectID
-	}
 	return keboola.ProjectID(v.token.ProjectID())
 }
 
