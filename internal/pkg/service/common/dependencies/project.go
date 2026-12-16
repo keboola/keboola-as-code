@@ -108,12 +108,33 @@ func setProjectScopeTelemetry(ctx context.Context, token keboola.Token) context.
 	return ctx
 }
 
+// requireMasterToken enforces the master-token requirement read from the token detail.
+// Shared by every project-scope builder (legacy verify, bearer, exchange) so the rule
+// lives in exactly one place. It must run BEFORE the authorized API is built.
+func requireMasterToken(cfg projectScopeConfig, token keboola.Token) error {
+	if !cfg.withoutMasterToken && !token.IsMaster {
+		return MasterTokenRequiredError{}
+	}
+	return nil
+}
+
+// newProjectScopeFromToken assembles the project scope from the token detail and the
+// authorized API built from it. Shared by every project-scope builder so a new scope
+// field is added in exactly one place.
+func newProjectScopeFromToken(token keboola.Token, api *keboola.AuthorizedAPI) *projectScope {
+	return &projectScope{
+		token:             token,
+		projectFeatures:   token.Owner.Features.ToMap(),
+		keboolaProjectAPI: api,
+	}
+}
+
 func newProjectScope(ctx context.Context, prjScp projectScopeDeps, token keboola.Token, opts ...ProjectScopeOption) (*projectScope, error) {
 	cfg := newProjectConfig(opts)
 
 	// Require master token
-	if !cfg.withoutMasterToken && !token.IsMaster {
-		return nil, MasterTokenRequiredError{}
+	if err := requireMasterToken(cfg, token); err != nil {
+		return nil, err
 	}
 
 	httpClient := prjScp.HTTPClient()
@@ -121,13 +142,8 @@ func newProjectScope(ctx context.Context, prjScp projectScopeDeps, token keboola
 	if err != nil {
 		return nil, err
 	}
-	v := &projectScope{
-		token:             token,
-		projectFeatures:   token.Owner.Features.ToMap(),
-		keboolaProjectAPI: api,
-	}
 
-	return v, nil
+	return newProjectScopeFromToken(token, api), nil
 }
 
 func (v *projectScope) check() {

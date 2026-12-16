@@ -174,8 +174,8 @@ func newBearerProjectScope(
 	cfg := newProjectConfig(opts)
 
 	// Require master token
-	if !cfg.withoutMasterToken && !token.IsMaster {
-		return nil, MasterTokenRequiredError{}
+	if err := requireMasterToken(cfg, token); err != nil {
+		return nil, err
 	}
 
 	// The client-level project header is sent with every request the SDK makes, to every
@@ -185,13 +185,8 @@ func newBearerProjectScope(
 	// a redundant Storage API index reload (GET /v2/storage/?exclude=components) after the
 	// token verification.
 	api := publicAPI.NewAuthorizedAPI(bearer, 3*time.Minute)
-	v := &projectScope{
-		token:             token,
-		projectFeatures:   token.Owner.Features.ToMap(),
-		keboolaProjectAPI: api,
-	}
 
-	return v, nil
+	return newProjectScopeFromToken(token, api), nil
 }
 
 // ensureBearerPrefix returns the token with exactly one "Bearer " scheme prefix, as the

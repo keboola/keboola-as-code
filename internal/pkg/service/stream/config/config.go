@@ -59,7 +59,8 @@ type API struct {
 	// (kbc_at_*/kbc_pat_*): the bearer is verified via tokens/verify called with the bearer
 	// and the X-KBC-ProjectId header, and the project scope then sends both headers on every
 	// outgoing request, instead of exchanging the token via the auth-bridge. Off by default;
-	// when off, the exchange path is used unchanged.
+	// when off, the exchange path is used, which rejects with 403 a resolved token whose
+	// owner project does not match the requested project ID.
 	BearerProjectScope bool `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; off by default."`
 }
 
