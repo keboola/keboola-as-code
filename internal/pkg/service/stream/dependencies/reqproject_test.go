@@ -96,6 +96,56 @@ func TestResolveProjectScope_BearerProjectScope(t *testing.T) {
 	assert.Equal(t, keboola.ProjectID(6789), prjReqScp.ProjectID(), "the project comes from the X-KBC-ProjectId header")
 }
 
+// TestResolveProjectScope_BearerProjectScopeWithKubernetesTokenPath: the likely rollout
+// setup configures BOTH BearerProjectScope=true and a non-empty KubernetesTokenPath (the
+// projected ServiceAccount token the auth-bridge exchange would use). The flag must still
+// win: the bearer pass-on path (tokens/verify) is taken and the auth-bridge exchange is
+// NOT called, so a change gating the flag on an empty token path cannot silently disable
+// it while the resolver tests stay green.
+func TestResolveProjectScope_BearerProjectScopeWithKubernetesTokenPath(t *testing.T) {
+	t.Parallel()
+	ctx := requestCtxWithProjectHeader(t)
+	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
+		c.API.BearerProjectScope = true
+		c.API.KubernetesTokenPath = "/var/run/secrets/tokens/serviceaccount-token"
+	})
+	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
+
+	assert.True(t, apiScp.BearerProjectScope())
+	assert.NotEmpty(t, apiScp.KubernetesTokenPath(), "the rollout setup also configures the auth-bridge ServiceAccount token path")
+
+	host := mock.StorageAPIHost()
+	if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
+		host = "https://" + host
+	}
+
+	// Tripwire: if the auth-bridge exchange is attempted despite the flag, fail loudly.
+	authBridgeURL := fmt.Sprintf("%s/manage/internal/auth-bridge/resolve-storage-token", host)
+	mock.MockedHTTPTransport().RegisterResponder(
+		http.MethodPost,
+		authBridgeURL,
+		func(req *http.Request) (*http.Response, error) {
+			t.Error("the auth-bridge exchange must NOT be called when BearerProjectScope is enabled, even with KubernetesTokenPath set")
+			return httpmock.NewStringResponse(http.StatusInternalServerError, `{"error":"auth-bridge must not be called"}`), nil
+		},
+	)
+
+	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: true, Owner: keboola.TokenOwner{ID: 6789, Name: "Project 6789"}})
+
+	transport := mock.MockedHTTPTransport()
+	transport.ZeroCallCounters()
+
+	prjReqScp, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
+	require.NoError(t, err)
+	assert.Equal(t, keboola.ProjectID(6789), prjReqScp.ProjectID(), "the bearer pass-on path was taken: the project comes from the X-KBC-ProjectId header")
+
+	// The only HTTP call was tokens/verify; the auth-bridge exchange endpoint was never hit.
+	verifyURL := fmt.Sprintf("%s/v2/storage/tokens/verify", host)
+	assert.Equal(t, 1, transport.GetTotalCallCount(), "exactly one HTTP call: tokens/verify")
+	assert.Equal(t, 1, transport.GetCallCountInfo()[http.MethodGet+" "+verifyURL], "tokens/verify was called once")
+	assert.Zero(t, transport.GetCallCountInfo()[http.MethodPost+" "+authBridgeURL], "the auth-bridge exchange was never called")
+}
+
 // TestResolveProjectScope_BearerProjectScopeMasterTokenRequired: the bearer builder
 // keeps the stream master-token requirement, read from the verified token detail.
 func TestResolveProjectScope_BearerProjectScopeMasterTokenRequired(t *testing.T) {

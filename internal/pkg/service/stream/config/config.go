@@ -61,7 +61,16 @@ type API struct {
 	// outgoing request, instead of exchanging the token via the auth-bridge. Off by default;
 	// when off, the exchange path is used, which rejects with 403 a resolved token whose
 	// owner project does not match the requested project ID.
-	BearerProjectScope bool `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; off by default."`
+	//
+	// KNOWN LIMITATION (DMD-3514): with the flag on, async source/sink tasks keep using the
+	// caller's short-lived bearer after the request returns (up to the task timeout). If the
+	// bearer expires or is revoked mid-task, DeleteSource has already purged the definitions,
+	// so the cascade cleanup gets 401 and leaves orphaned tables and buckets. The flag
+	// defaults to false in this PR and MUST NOT be enabled in production until follow-up
+	// PR #2735 (DMD-3521, Stream pass-on) lands, which explicitly forces the auth-bridge
+	// exchange for async source/sink tasks (including the DeleteSource cascade cleanup)
+	// while keeping request-time calls on bearer pass-on.
+	BearerProjectScope bool `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; off by default. Do NOT enable in production until PR #2735 (DMD-3521) lands: async source/sink tasks would otherwise keep using the caller's short-lived bearer and can leave orphaned tables/buckets on mid-task expiry."`
 }
 
 func New() Config {
