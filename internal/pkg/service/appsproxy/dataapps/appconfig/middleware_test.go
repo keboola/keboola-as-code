@@ -139,7 +139,7 @@ func testSetup(t *testing.T) (http.Handler, log.DebugLogger) {
 		handler,
 		middleware.RequestInfo(),
 		appconfig.Middleware(&testLoader{}, &testResolver{}, "example.com"),
-		middleware.Logger(logger),
+		middleware.Logger(logger, middleware.NewConfig()),
 	)
 	return handler, logger
 }
