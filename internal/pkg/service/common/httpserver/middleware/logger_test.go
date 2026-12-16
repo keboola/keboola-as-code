@@ -85,11 +85,14 @@ func TestLoggerMiddleware_RedactedQueryParams(t *testing.T) {
 		middleware.Logger(logger, cfg),
 	)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/cb?foo=bar&CODE=my-code&state=my-state&empty=&flag", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/cb?foo=bar&CODE=my-code&code=second&%63ode=encoded&St%61te=secret&state=my-state&empty=&flag", nil)
 	handler.ServeHTTP(httptest.NewRecorder(), req)
 
 	logs := logger.AllMessages()
 	assert.NotContains(t, logs, "my-code")
 	assert.NotContains(t, logs, "my-state")
-	assert.Contains(t, logs, "/cb?foo=bar&CODE=****&state=****&empty=&flag")
+	assert.NotContains(t, logs, "second")
+	assert.NotContains(t, logs, "encoded")
+	assert.NotContains(t, logs, "secret")
+	assert.Contains(t, logs, "/cb?foo=bar&CODE=****&code=****&%63ode=****&St%61te=****&state=****&empty=&flag")
 }
