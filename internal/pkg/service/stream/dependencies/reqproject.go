@@ -32,10 +32,9 @@ type projectRequestScopeOptions struct {
 
 // ForceAuthBridgeExchange forces the auth-bridge exchange for a programmatic token
 // (kbc_at_*/kbc_pat_*), even when the bearer project-scope builder is enabled. It is
-// used by all sink/source endpoints that mutate a sink Storage token (create/update/
-// delete/enable/disable/undelete/settings/rollback of a sink, plus the cascading
-// source endpoints): sink tasks persist a Storage token for background execution,
-// so a bearer must never back a sink task.
+// used by all sink/source endpoints that mutate a sink Storage token (all 12
+// sink/source token-mutating endpoints): sink tasks persist a Storage token for
+// background execution, so a bearer must never back a sink task.
 func ForceAuthBridgeExchange() ProjectRequestScopeOption {
 	return func(o *projectRequestScopeOptions) {
 		o.forceAuthBridgeExchange = true
@@ -63,7 +62,9 @@ func NewProjectRequestScope(ctx context.Context, pubReqScp PublicRequestScope, t
 // master-token requirement is preserved either way, read from the verified token
 // detail. The auth-bridge exchange can be forced with ForceAuthBridgeExchange (used
 // by all sink/source endpoints that mutate a sink Storage token, which persist a
-// Storage token for background execution).
+// Storage token for background execution). Programmatic-token support in general
+// requires a configured Kubernetes ServiceAccount token path: when it is empty,
+// programmatic tokens are rejected on every endpoint, bearer-safe ones included.
 func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, tokenStr string, opts ...ProjectRequestScopeOption) (dependencies.ProjectScope, error) {
 	if !dependencies.IsProgrammaticToken(tokenStr) {
 		return dependencies.NewProjectDeps(ctx, pubReqScp, tokenStr)
@@ -80,6 +81,18 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 	options := projectRequestScopeOptions{}
 	for _, opt := range opts {
 		opt(&options)
+	}
+
+	// Programmatic-token support is a single switch: without a Kubernetes
+	// ServiceAccount token path it is disabled entirely ("empty disables
+	// programmatic-token support"), on every endpoint. This avoids a
+	// half-enabled state where bearer-safe endpoints accept programmatic
+	// tokens while the forced-exchange endpoints reject them as "not configured".
+	if pubReqScp.KubernetesTokenPath() == "" {
+		return nil, svcerrors.WrapWithStatusCode(
+			errors.New("programmatic token exchange is not configured (no service account token path)"),
+			http.StatusBadRequest,
+		)
 	}
 
 	// The bearer project-scope builder (on by default): verify the bearer via

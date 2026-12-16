@@ -59,10 +59,11 @@ type API struct {
 	// (kbc_at_*/kbc_pat_*): the bearer is verified via tokens/verify called with the bearer
 	// and the X-KBC-ProjectId header, and the project scope then sends both headers on every
 	// outgoing request, instead of exchanging the token via the auth-bridge. On by default;
-	// when off, the exchange path is used unchanged. The sink create/update/delete endpoints
+	// when off, the exchange path is used unchanged. Programmatic-token support requires
+	// KubernetesTokenPath to be set either way. All 12 sink/source token-mutating endpoints
 	// always keep the auth-bridge exchange regardless of this flag, because sink tasks
 	// persist a Storage token for background execution.
-	BearerProjectScope bool `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; on by default. Sink create/update/delete always keep the exchange."`
+	BearerProjectScope bool `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; on by default, requires kubernetesTokenPath. All sink/source token-mutating endpoints always keep the exchange."`
 }
 
 func New() Config {

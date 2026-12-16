@@ -18,21 +18,33 @@ import (
 // or via the source->sink cascade. Those endpoints persist a Storage token for
 // the background execution of the sink, so a programmatic token must be
 // exchanged via the auth-bridge there, never passed on as a bearer.
+//
+// The function fails closed: only the explicitly allowlisted bearer-safe
+// endpoints return false, anything else - a missing, renamed, or newly added
+// goa.MethodKey - takes the auth-bridge exchange, which works for every
+// endpoint.
 func requiresStorageTokenExchange(method string) bool {
 	switch method {
-	// Sink endpoints that create, update, enable, disable, undelete, change
-	// settings of, or roll back a sink - each runs a task that activates or
-	// deactivates the sink.
-	case "CreateSink", "UpdateSink", "DeleteSink",
-		"EnableSink", "DisableSink", "UndeleteSink",
-		"UpdateSinkSettings", "RollbackSinkVersion":
-		return true
-	// Source endpoints that cascade to their sinks (enable/disable/undelete)
-	// or delete the whole source subtree including sinks.
-	case "EnableSource", "DisableSource", "DeleteSource", "UndeleteSource":
-		return true
-	default:
+	// Bearer-safe endpoints: reads, statistics, source operations that do not
+	// touch a sink Storage token, and the sink/source version reads. A
+	// programmatic token may be passed on as a bearer there.
+	case "AggregationSources",
+		"ApiRootIndex", "ApiVersionIndex", "HealthCheck",
+		"CreateSource", "UpdateSource", "ListSources", "ListDeletedSources",
+		"GetSource", "GetSourceSettings", "UpdateSourceSettings", "TestSource",
+		"SourceStatisticsClear", "RotateSourceSecret",
+		"ListSourceVersions", "SourceVersionDetail", "RollbackSourceVersion",
+		"GetSink", "GetSinkSettings", "ListSinks", "ListDeletedSinks",
+		"SinkStatisticsTotal", "SinkStatisticsFiles", "SinkStatisticsClear",
+		"ListSinkVersions", "SinkVersionDetail",
+		"GetTask":
 		return false
+	default:
+		// Fail closed: all sink endpoints that create, update, enable, disable,
+		// undelete, change settings of, or roll back a sink, the source endpoints
+		// that cascade to their sinks or delete the source subtree, and any
+		// unknown method take the auth-bridge exchange.
+		return true
 	}
 }
 

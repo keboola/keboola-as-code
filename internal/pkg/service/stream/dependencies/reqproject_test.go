@@ -35,22 +35,55 @@ func requestCtxWithProjectHeader(t *testing.T) (ctx context.Context) {
 	return ctx
 }
 
-// TestResolveProjectScope_BearerProjectScopeOnByDefault: with the default config the
-// bearer builder is on and a programmatic token is verified via tokens/verify with the
-// X-KBC-ProjectId header — no auth-bridge exchange.
-func TestResolveProjectScope_BearerProjectScopeOnByDefault(t *testing.T) {
+// TestResolveProjectScope_BearerProjectScopeCombinations folds the
+// BearerProjectScope x ForceAuthBridgeExchange combinations (including (false, true))
+// into one table-driven test. A working tokens/verify responder is registered in every
+// case, so a combination only succeeds when the bearer builder is actually selected;
+// the auth-bridge exchange fails because the ServiceAccount token file does not exist.
+func TestResolveProjectScope_BearerProjectScopeCombinations(t *testing.T) {
 	t.Parallel()
-	ctx := requestCtxWithProjectHeader(t)
-	apiScp, mock := NewMockedAPIScope(t, ctx)
-	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
-	assert.True(t, apiScp.BearerProjectScope(), "the bearer project-scope builder must be on by default")
+	for _, tc := range []struct {
+		name               string
+		bearerProjectScope bool
+		forceExchange      bool
+		wantBearerBuilder  bool
+	}{
+		{name: "bearer on, no force -> bearer builder", bearerProjectScope: true, forceExchange: false, wantBearerBuilder: true},
+		{name: "bearer on, forced -> auth-bridge exchange", bearerProjectScope: true, forceExchange: true, wantBearerBuilder: false},
+		{name: "bearer off, no force -> auth-bridge exchange", bearerProjectScope: false, forceExchange: false, wantBearerBuilder: false},
+		{name: "bearer off, forced -> auth-bridge exchange", bearerProjectScope: false, forceExchange: true, wantBearerBuilder: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := requestCtxWithProjectHeader(t)
+			apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
+				c.API.BearerProjectScope = tc.bearerProjectScope
+				c.API.KubernetesTokenPath = "/nonexistent/service-account-token"
+			})
+			pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
-	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: true, Owner: keboola.TokenOwner{ID: 6789, Name: "Project 6789"}})
+			assert.Equal(t, tc.bearerProjectScope, apiScp.BearerProjectScope())
 
-	prjReqScp, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret")
-	require.NoError(t, err)
-	assert.Equal(t, keboola.ProjectID(6789), prjReqScp.ProjectID(), "by default the bearer builder is used, the project comes from the header")
+			// If the bearer builder were (wrongly) selected, tokens/verify would
+			// answer with a master token of project 6789 and the call would succeed.
+			registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: true, Owner: keboola.TokenOwner{ID: 6789, Name: "Project 6789"}})
+
+			var opts []ProjectRequestScopeOption
+			if tc.forceExchange {
+				opts = append(opts, ForceAuthBridgeExchange())
+			}
+
+			prjReqScp, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret", opts...)
+			if tc.wantBearerBuilder {
+				require.NoError(t, err)
+				assert.Equal(t, keboola.ProjectID(6789), prjReqScp.ProjectID(), "the project comes from the X-KBC-ProjectId header")
+			} else {
+				require.Error(t, err, "the auth-bridge exchange must be used, not the bearer builder, even with a working tokens/verify responder")
+				assert.Nil(t, prjReqScp)
+			}
+		})
+	}
 }
 
 // TestResolveProjectScope_BearerProjectScopeExplicitlyOff: with the bearer builder
@@ -71,24 +104,26 @@ func TestResolveProjectScope_BearerProjectScopeExplicitlyOff(t *testing.T) {
 	assert.Contains(t, err.Error(), "not configured", "with the builder off the exchange path is used")
 }
 
-// TestResolveProjectScope_ForceAuthBridgeExchange: the sink create/update/delete
+// TestResolveProjectScope_ForceAuthBridgeExchange: the sink/source token-mutating
 // endpoints force the auth-bridge exchange for a programmatic token even when the
 // bearer builder is on by default, because sink tasks persist a Storage token.
 func TestResolveProjectScope_ForceAuthBridgeExchange(t *testing.T) {
 	t.Parallel()
 	ctx := requestCtxWithProjectHeader(t)
-	apiScp, mock := NewMockedAPIScope(t, ctx)
+	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
+		c.API.BearerProjectScope = true
+		c.API.KubernetesTokenPath = "/nonexistent/service-account-token"
+	})
 	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
 	assert.True(t, apiScp.BearerProjectScope(), "the bearer project-scope builder is on by default")
 
 	// Even with a working tokens/verify responder, the forced exchange path must be
-	// used — it fails here because no ServiceAccount token path is configured.
+	// used — it fails here because the ServiceAccount token file does not exist.
 	registerVerifyDetailResponder(t, mock, keboola.Token{ID: "token-bearer-1", IsMaster: true, Owner: keboola.TokenOwner{ID: 6789, Name: "Project 6789"}})
 
 	_, err := NewProjectRequestScope(ctx, pubReqScp, "kbc_at_secret", ForceAuthBridgeExchange())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not configured", "the forced auth-bridge exchange must be used, not the bearer builder")
+	require.Error(t, err, "the forced auth-bridge exchange must be used, not the bearer builder")
 }
 
 // registerVerifyDetailResponder mocks tokens/verify to answer with the given token detail.
@@ -122,6 +157,7 @@ func TestResolveProjectScope_BearerProjectScope(t *testing.T) {
 	ctx := requestCtxWithProjectHeader(t)
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
+		c.API.KubernetesTokenPath = "/nonexistent/service-account-token"
 	})
 	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
@@ -193,6 +229,7 @@ func TestResolveProjectScope_BearerProjectScopeMasterTokenRequired(t *testing.T)
 	ctx := requestCtxWithProjectHeader(t)
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
+		c.API.KubernetesTokenPath = "/nonexistent/service-account-token"
 	})
 	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 
@@ -281,6 +318,7 @@ func newBearerProjectScopeRequestScope(t *testing.T) (context.Context, PublicReq
 	ctx := requestCtxWithProjectHeader(t)
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, ctx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
+		c.API.KubernetesTokenPath = "/nonexistent/service-account-token"
 	})
 	return ctx, NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)), mock
 }
@@ -352,6 +390,7 @@ func TestNewProjectRequestScope_BearerVerifyDeadlineMapsToRequestTimeout(t *test
 	baseCtx := requestCtxWithProjectHeader(t)
 	apiScp, mock := NewMockedAPIScopeWithConfig(t, baseCtx, func(c *config.Config) {
 		c.API.BearerProjectScope = true
+		c.API.KubernetesTokenPath = "/nonexistent/service-account-token"
 	})
 	pubReqScp := NewPublicRequestScope(apiScp, httptest.NewRequestWithContext(baseCtx, http.MethodGet, "/", nil))
 
