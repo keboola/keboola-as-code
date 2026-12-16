@@ -91,7 +91,7 @@ runs:
       with:
         path: |
           ${{ env.GODIRS }}/bin
-        key: ${{ runner.os }}-go-${{ env.GO_VERSION }}-${{ inputs.cache-version }}-tools-${{ hashFiles('scripts/install-golangci-lint.sh') }}
+        key: ${{ runner.os }}-go-${{ env.GO_VERSION }}-${{ inputs.cache-version }}-tools-${{ hashFiles('scripts/install-golangci-lint.sh', '.github/actions/go-setup/action.yml') }}
 
     # Load dependencies - Go modules to skip download
     - name: Load Go modules cache
