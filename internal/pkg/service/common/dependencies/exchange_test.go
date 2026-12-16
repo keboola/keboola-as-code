@@ -8,12 +8,12 @@ import (
 	"testing"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/filesystem"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
-	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver"
 )
 
 func TestIsProgrammaticToken(t *testing.T) {
@@ -171,9 +171,11 @@ func newResolverDeps(t *testing.T, status int, body string) (Mocked, string) {
 	return NewMocked(t, t.Context(), WithMockedStorageAPIHost(server.URL)), saTokenPath
 }
 
-// The bridge's named refusal reaches the person: status 403 and Connection's
-// code and message in the text the error writer puts into the response.
-func TestExchangeProgrammaticToken_ShowsBridgeRefusal(t *testing.T) {
+// The bridge's named refusal reaches the caller: the returned error carries the
+// resolver's 403 status and Connection's code and message. The end-to-end check
+// that the production "stream.api." error writer puts them into the HTTP
+// response lives in the stream API package (TestStreamEndpoint_BridgeRefusalReachesCaller).
+func TestExchangeProgrammaticToken_BridgeRefusal(t *testing.T) {
 	t.Parallel()
 
 	d, saTokenPath := newResolverDeps(t, http.StatusForbidden,
@@ -183,15 +185,36 @@ func TestExchangeProgrammaticToken_ShowsBridgeRefusal(t *testing.T) {
 	_, err := ExchangeProgrammaticToken(t.Context(), d, saTokenPath, "kbc_pat_secret", 123)
 	require.Error(t, err)
 	assert.Equal(t, http.StatusForbidden, svcerrors.HTTPCodeFrom(err))
+	assert.Contains(t, err.Error(), "manage.authBridge.roleTokenScopeRequired")
+	assert.Contains(t, err.Error(), "acts through custom roles")
+	assert.NotContains(t, err.Error(), "kbc_pat_secret")
+}
 
-	recorder := httptest.NewRecorder()
-	errWriter := httpserver.NewErrorWriter(d.Logger(), "stream.", "stream-")
-	errWriter.WriteWithStatusCode(t.Context(), recorder, err)
+// A resolver 200 whose token detail marks the token as a custom-role token is
+// decoded by the SDK (isCustomRoleToken: true) and, because it is not a master
+// token, the project scope refuses it with masterTokenRequired.
+func TestExchangeProgrammaticToken_CustomRoleTokenRequiresMaster(t *testing.T) {
+	t.Parallel()
 
-	assert.Equal(t, http.StatusForbidden, recorder.Code)
-	assert.Contains(t, recorder.Body.String(), "manage.authBridge.roleTokenScopeRequired")
-	assert.Contains(t, recorder.Body.String(), "acts through custom roles")
-	assert.NotContains(t, recorder.Body.String(), "kbc_pat_secret")
+	d, saTokenPath := newResolverDeps(t, http.StatusOK,
+		`{"storageToken":"legacy-token","projectId":123,"tokenDetail":{"id":"token-id","isMasterToken":false,"isCustomRoleToken":true,"owner":{"id":123,"name":"Project 123"}}}`,
+	)
+
+	// The SDK decodes the isCustomRoleToken flag from the resolver's token detail.
+	exchanger, err := keboola.NewStorageTokenExchanger(connectionURL(d.StorageAPIHost()), management.NewKeboolaServiceAccountAuth(saTokenPath))
+	require.NoError(t, err)
+	res, err := exchanger.Exchange(t.Context(), "kbc_pat_secret", 123)
+	require.NoError(t, err)
+	assert.True(t, res.Token.IsCustomRoleToken)
+	assert.False(t, res.Token.IsMaster)
+
+	// The same resolver answer through ExchangeProgrammaticToken keeps the
+	// master-token requirement: a custom-role token is not a master token.
+	_, err = ExchangeProgrammaticToken(t.Context(), d, saTokenPath, "kbc_pat_secret", 123)
+	var masterErr MasterTokenRequiredError
+	require.ErrorAs(t, err, &masterErr)
+	assert.Equal(t, http.StatusUnauthorized, svcerrors.HTTPCodeFrom(err))
+	assert.Equal(t, "masterTokenRequired", masterErr.ErrorName())
 }
 
 // A token of a custom role that the resolver does hand out is not a master
@@ -204,9 +227,8 @@ func TestProjectScope_MasterTokenRequired(t *testing.T) {
 		token         keboola.Token
 		expectedError bool
 	}{
-		"master token":           {token: keboola.Token{Token: "t", IsMaster: true}},
-		"limited token":          {token: keboola.Token{Token: "t"}, expectedError: true},
-		"token of a custom role": {token: keboola.Token{Token: "t", IsCustomRoleToken: true}, expectedError: true},
+		"master token":  {token: keboola.Token{Token: "t", IsMaster: true}},
+		"limited token": {token: keboola.Token{Token: "t"}, expectedError: true},
 	}
 
 	for name, tc := range cases {
@@ -220,9 +242,10 @@ func TestProjectScope_MasterTokenRequired(t *testing.T) {
 				return
 			}
 
-			require.ErrorAs(t, err, &MasterTokenRequiredError{})
+			var masterErr MasterTokenRequiredError
+			require.ErrorAs(t, err, &masterErr)
 			assert.Equal(t, http.StatusUnauthorized, svcerrors.HTTPCodeFrom(err))
-			assert.Equal(t, "masterTokenRequired", MasterTokenRequiredError{}.ErrorName())
+			assert.Equal(t, "masterTokenRequired", masterErr.ErrorName())
 		})
 	}
 }
