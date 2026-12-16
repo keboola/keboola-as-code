@@ -1,12 +1,17 @@
 package dependencies
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"testing"
 
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/keboola/keboola-as-code/internal/pkg/filesystem"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
 )
 
@@ -39,4 +44,112 @@ func TestExchangeProgrammaticToken_NoConfig(t *testing.T) {
 	// The failure must surface as a client error (400), not the default 500 — otherwise
 	// an unsupported-auth request gets logged at Error level and alerted on.
 	assert.Equal(t, http.StatusBadRequest, svcerrors.HTTPCodeFrom(err))
+}
+
+// fakeAuthBridgeResolver is a test double for Connection's auth-bridge resolver endpoint
+// (POST /manage/internal/auth-bridge/resolve-storage-token). It answers with a fixed legacy
+// token and the given token detail, and records the request for later assertions.
+type fakeAuthBridgeResolver struct {
+	server *httptest.Server
+
+	path             string
+	method           string
+	subjectToken     string
+	saAuthorization  string
+	requestProjectID int
+}
+
+const fakeResolvedLegacyToken = "legacy-storage-token-12345"
+
+func newFakeAuthBridgeResolver(t *testing.T, detail keboola.Token) *fakeAuthBridgeResolver {
+	t.Helper()
+	r := &fakeAuthBridgeResolver{}
+	r.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.path = req.URL.Path
+		r.method = req.Method
+		r.subjectToken = req.Header.Get("X-Subject-Token")
+		r.saAuthorization = req.Header.Get("X-Kubernetes-Authorization")
+		var body struct {
+			ProjectID int `json:"projectId"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		r.requestProjectID = body.ProjectID
+
+		rawDetail, err := json.Marshal(detail)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"storageToken": fakeResolvedLegacyToken,
+			"projectId":    body.ProjectID,
+			"tokenId":      detail.ID,
+			"tokenDetail":  json.RawMessage(rawDetail),
+		})
+	}))
+	t.Cleanup(r.server.Close)
+	return r
+}
+
+// writeServiceAccountToken writes a dummy projected ServiceAccount token file and returns
+// its path, so ExchangeProgrammaticToken gets past the empty saTokenPath guard.
+func writeServiceAccountToken(t *testing.T) string {
+	t.Helper()
+	path := filesystem.Join(t.TempDir(), "sa-token")
+	require.NoError(t, os.WriteFile(path, []byte("test-service-account-token"), 0o600))
+	return path
+}
+
+// TestExchangeProgrammaticToken_Match: with a ServiceAccount token path configured, the
+// programmatic token is exchanged via the (faked) auth-bridge resolver, and when the
+// resolved token detail belongs to the requested project the scope is built from it.
+func TestExchangeProgrammaticToken_Match(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const projectID = 6789
+	resolver := newFakeAuthBridgeResolver(t, keboola.Token{
+		ID:       "token-exchanged-1",
+		IsMaster: true,
+		Owner:    keboola.TokenOwner{ID: projectID, Name: "Project 6789"},
+	})
+	// The exchanger resolves against prjScp.StorageAPIHost(), so point it at the fake
+	// resolver; the Storage API calls of the built scope still go through the mocked
+	// transport registered for the same host.
+	d := NewMocked(t, ctx, WithMockedStorageAPIHost(resolver.server.URL))
+	saTokenPath := writeServiceAccountToken(t)
+
+	scope, err := ExchangeProgrammaticToken(ctx, d, saTokenPath, "kbc_at_secret", projectID)
+	require.NoError(t, err)
+	assert.Equal(t, keboola.ProjectID(projectID), scope.ProjectID())
+	assert.Equal(t, fakeResolvedLegacyToken, scope.StorageAPIToken().Token, "the scope uses the legacy token resolved by the exchange")
+
+	// The resolver was called with the subject bearer, the ServiceAccount token, and the
+	// target project in the request body.
+	assert.Equal(t, http.MethodPost, resolver.method)
+	assert.Equal(t, "/manage/internal/auth-bridge/resolve-storage-token", resolver.path)
+	assert.Equal(t, "Bearer kbc_at_secret", resolver.subjectToken)
+	assert.Equal(t, "Bearer test-service-account-token", resolver.saAuthorization)
+	assert.Equal(t, projectID, resolver.requestProjectID)
+}
+
+// TestExchangeProgrammaticToken_ProjectMismatchRejected: when the resolver returns a token
+// detail whose owner project differs from the requested project ID, the exchange is
+// rejected with 403 instead of building a scope whose telemetry would attribute the
+// request to the wrong project.
+func TestExchangeProgrammaticToken_ProjectMismatchRejected(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	resolver := newFakeAuthBridgeResolver(t, keboola.Token{
+		ID:       "token-exchanged-1",
+		IsMaster: true,
+		Owner:    keboola.TokenOwner{ID: 111, Name: "Project 111"},
+	})
+	d := NewMocked(t, ctx, WithMockedStorageAPIHost(resolver.server.URL))
+	saTokenPath := writeServiceAccountToken(t)
+
+	_, err := ExchangeProgrammaticToken(ctx, d, saTokenPath, "kbc_at_secret", 6789)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not match the requested project ID")
+	assert.Equal(t, http.StatusForbidden, svcerrors.HTTPCodeFrom(err), "the project mismatch must surface as 403, not the default 500")
 }
