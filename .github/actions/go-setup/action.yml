@@ -140,7 +140,7 @@ runs:
 
         if [ ! -f "$TASK_PATH" ]; then
           echo "Installing Task..."
-          go install github.com/go-task/task/v3/cmd/task@latest
+          go install github.com/go-task/task/v3/cmd/task@v3.55.0
           echo "Installed Task $(task --version)"
         else
           echo "Using cached Task $(task --version)"
