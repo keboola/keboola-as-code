@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -140,6 +141,9 @@ func spanResponseAttrs(cfg *Config, header http.Header) (out []attribute.KeyValu
 		for key, values := range header {
 			key = strings.ToLower(key)
 			value := strings.Join(values, ";")
+			if key == "location" {
+				value = redactLocationQuery(value, cfg)
+			}
 			if _, found := cfg.redactedHeaders[key]; found {
 				value = maskedValue
 			}
@@ -149,6 +153,34 @@ func spanResponseAttrs(cfg *Config, header http.Header) (out []attribute.KeyValu
 			return attrs[i].Key < attrs[j].Key
 		})
 		out = append(out, attrs...)
+	}
+	return out
+}
+
+// redactLocationQuery masks the values of the redacted query parameters in a redirect target.
+func redactLocationQuery(location string, cfg *Config) string {
+	base, rest, hasQuery := strings.Cut(location, "?")
+	if !hasQuery {
+		return location
+	}
+	query, fragment, hasFragment := strings.Cut(rest, "#")
+	pairs := strings.Split(query, "&")
+	for i, pair := range pairs {
+		rawKey, _, hasValue := strings.Cut(pair, "=")
+		if !hasValue {
+			continue
+		}
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			key = rawKey
+		}
+		if _, found := cfg.redactedQueryParams[strings.ToLower(key)]; found {
+			pairs[i] = rawKey + "=" + maskedValue
+		}
+	}
+	out := base + "?" + strings.Join(pairs, "&")
+	if hasFragment {
+		out += "#" + fragment
 	}
 	return out
 }

@@ -2,6 +2,9 @@ package proxy_test
 
 import (
 	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -32,4 +35,20 @@ func TestOAuthCallbackQueryNotInSpans(t *testing.T) {
 	assert.NotContains(t, spans, code)
 	assert.NotContains(t, spans, state)
 	assert.Contains(t, spans, "visible", "other query values are still recorded")
+}
+
+func TestOAuthRedirectStateNotInSpans(t *testing.T) {
+	t.Parallel()
+	env := startRefreshEnv(t)
+
+	resp := env.get(oidcHost, "/", nil, nil)
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	location, err := url.Parse(resp.Header.Get("Location"))
+	require.NoError(t, err)
+	require.NotEmpty(t, location.Query().Get("state"))
+	state := regexp.MustCompile(`[?&]state=([^&]+)`).FindStringSubmatch(resp.Header.Get("Location"))[1]
+
+	spans := env.serverSpans()
+	assert.NotContains(t, spans, state)
+	assert.Contains(t, spans, "client_id="+location.Query().Get("client_id"), "other Location query values are still recorded")
 }
