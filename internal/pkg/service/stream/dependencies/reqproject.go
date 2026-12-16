@@ -62,9 +62,10 @@ func NewProjectRequestScope(ctx context.Context, pubReqScp PublicRequestScope, t
 // master-token requirement is preserved either way, read from the verified token
 // detail. The auth-bridge exchange can be forced with ForceAuthBridgeExchange (used
 // by all sink/source endpoints that mutate a sink Storage token, which persist a
-// Storage token for background execution). Programmatic-token support in general
-// requires a configured Kubernetes ServiceAccount token path: when it is empty,
-// programmatic tokens are rejected on every endpoint, bearer-safe ones included.
+// Storage token for background execution). The bearer builder additionally requires a
+// configured Kubernetes ServiceAccount token path: when the path is empty, the bearer
+// condition below is false and the request falls through to the auth-bridge exchange,
+// which rejects the programmatic token as not configured (400) on every endpoint.
 func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, tokenStr string, opts ...ProjectRequestScopeOption) (dependencies.ProjectScope, error) {
 	if !dependencies.IsProgrammaticToken(tokenStr) {
 		return dependencies.NewProjectDeps(ctx, pubReqScp, tokenStr)
@@ -83,24 +84,15 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 		opt(&options)
 	}
 
-	// Programmatic-token support is a single switch: without a Kubernetes
-	// ServiceAccount token path it is disabled entirely ("empty disables
-	// programmatic-token support"), on every endpoint. This avoids a
-	// half-enabled state where bearer-safe endpoints accept programmatic
-	// tokens while the forced-exchange endpoints reject them as "not configured".
-	if pubReqScp.KubernetesTokenPath() == "" {
-		return nil, svcerrors.WrapWithStatusCode(
-			errors.New("programmatic token exchange is not configured (no service account token path)"),
-			http.StatusBadRequest,
-		)
-	}
-
 	// The bearer project-scope builder (on by default): verify the bearer via
 	// tokens/verify with the X-KBC-ProjectId header; the resulting scope sends
 	// Authorization: Bearer ... and X-KBC-ProjectId on every outgoing request.
 	// All sink/source endpoints that mutate a sink Storage token keep the
-	// auth-bridge exchange instead (see ForceAuthBridgeExchange).
-	if pubReqScp.BearerProjectScope() && !options.forceAuthBridgeExchange {
+	// auth-bridge exchange instead (see ForceAuthBridgeExchange). The bearer
+	// builder also requires a configured Kubernetes ServiceAccount token path:
+	// an empty path falls through to the exchange, which rejects the token as
+	// not configured (400) there.
+	if pubReqScp.BearerProjectScope() && !options.forceAuthBridgeExchange && pubReqScp.KubernetesTokenPath() != "" {
 		prjScp, err := dependencies.NewProjectDepsFromBearer(ctx, pubReqScp, tokenStr, projectID)
 		if err != nil {
 			// Wrap the failure with the mapped status, so HTTPCodeFrom returns the
