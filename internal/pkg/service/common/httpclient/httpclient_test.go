@@ -17,6 +17,8 @@ import (
 )
 
 func TestNew_InjectsW3CAndB3Headers(t *testing.T) {
+	t.Parallel()
+
 	tel, err := telemetry.New(
 		func() (trace.TracerProvider, error) {
 			return datadog.NewTracerProvider(log.NewDebugLogger(), servicectx.NewForTest(t)), nil
