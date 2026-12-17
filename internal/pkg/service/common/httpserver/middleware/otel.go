@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -114,15 +115,11 @@ func spanRequestAttrs(cfg *Config, req *http.Request) (out []attribute.KeyValue)
 		attrs := make([]attribute.KeyValue, 0, len(req.Header))
 		for key, values := range req.Header {
 			key = strings.ToLower(key)
-			value := strings.Join(values, ";")
 			if key == "user-agent" {
 				// Skip, it is already present from otelhttp
 				continue
 			}
-			if _, found := cfg.redactedHeaders[key]; found {
-				value = maskedValue
-			}
-			attrs = append(attrs, attribute.String(attrRequestHeader+key, value))
+			attrs = append(attrs, attribute.String(attrRequestHeader+key, headerValue(cfg, key, values)))
 		}
 		sort.SliceStable(attrs, func(i, j int) bool {
 			return attrs[i].Key < attrs[j].Key
@@ -139,16 +136,54 @@ func spanResponseAttrs(cfg *Config, header http.Header) (out []attribute.KeyValu
 		attrs := make([]attribute.KeyValue, 0, len(header))
 		for key, values := range header {
 			key = strings.ToLower(key)
-			value := strings.Join(values, ";")
-			if _, found := cfg.redactedHeaders[key]; found {
-				value = maskedValue
-			}
-			attrs = append(attrs, attribute.String(attrResponseHeader+key, value))
+			attrs = append(attrs, attribute.String(attrResponseHeader+key, headerValue(cfg, key, values)))
 		}
 		sort.SliceStable(attrs, func(i, j int) bool {
 			return attrs[i].Key < attrs[j].Key
 		})
 		out = append(out, attrs...)
+	}
+	return out
+}
+
+func headerValue(cfg *Config, key string, values []string) string {
+	if _, found := cfg.redactedHeaders[key]; found {
+		return maskedValue
+	}
+	if (key == "location" || key == "referer") && len(cfg.redactedQueryParams) > 0 {
+		redacted := make([]string, len(values))
+		for i, value := range values {
+			redacted[i] = redactURLQuery(value, cfg)
+		}
+		values = redacted
+	}
+	return strings.Join(values, ";")
+}
+
+// redactURLQuery masks the values of the redacted query parameters in a URL.
+func redactURLQuery(rawURL string, cfg *Config) string {
+	base, rest, hasQuery := strings.Cut(rawURL, "?")
+	if !hasQuery {
+		return rawURL
+	}
+	query, fragment, hasFragment := strings.Cut(rest, "#")
+	pairs := strings.Split(query, "&")
+	for i, pair := range pairs {
+		rawKey, _, hasValue := strings.Cut(pair, "=")
+		if !hasValue {
+			continue
+		}
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			key = rawKey
+		}
+		if _, found := cfg.redactedQueryParams[strings.ToLower(key)]; found {
+			pairs[i] = rawKey + "=" + maskedValue
+		}
+	}
+	out := base + "?" + strings.Join(pairs, "&")
+	if hasFragment {
+		out += "#" + fragment
 	}
 	return out
 }

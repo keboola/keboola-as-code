@@ -178,3 +178,130 @@ func expectedSpans(tel telemetry.ForTest) tracetest.SpanStubs {
 		},
 	}
 }
+
+func TestOpenTelemetryMiddleware_RedactedLocationQuery(t *testing.T) {
+	t.Parallel()
+
+	const attrKey = "http.response.header.location"
+
+	redactCodeState := middleware.WithRedactedQueryParam("code", "state")
+
+	tests := []struct {
+		name      string
+		options   []middleware.Option
+		locations []string
+		expected  string
+	}{
+		{
+			name:      "no query",
+			options:   []middleware.Option{redactCodeState},
+			locations: []string{"https://idp.example.com/authorize"},
+			expected:  "https://idp.example.com/authorize",
+		},
+		{
+			name:      "query and fragment",
+			options:   []middleware.Option{redactCodeState},
+			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc&bar=2#frag?state=x"},
+			expected:  "https://idp.example.com/authorize?foo=1&state=****&bar=2#frag?state=x",
+		},
+		{
+			name:      "valueless param",
+			options:   []middleware.Option{redactCodeState},
+			locations: []string{"https://idp.example.com/authorize?state&foo=1"},
+			expected:  "https://idp.example.com/authorize?state&foo=1",
+		},
+		{
+			name:      "percent-encoded key",
+			options:   []middleware.Option{redactCodeState},
+			locations: []string{"https://idp.example.com/authorize?St%61te=abc&c%6fde=def&foo=1"},
+			expected:  "https://idp.example.com/authorize?St%61te=****&c%6fde=****&foo=1",
+		},
+		{
+			name:      "case-insensitive key",
+			options:   []middleware.Option{redactCodeState},
+			locations: []string{"https://idp.example.com/authorize?STATE=abc&Code=def"},
+			expected:  "https://idp.example.com/authorize?STATE=****&Code=****",
+		},
+		{
+			name:      "repeated key",
+			options:   []middleware.Option{redactCodeState},
+			locations: []string{"https://idp.example.com/authorize?state=a&state=b"},
+			expected:  "https://idp.example.com/authorize?state=****&state=****",
+		},
+		{
+			name:      "duplicate Location headers",
+			options:   []middleware.Option{redactCodeState},
+			locations: []string{"https://one.example.com/?foo=1", "https://two.example.com/?code=def&state=abc"},
+			expected:  "https://one.example.com/?foo=1;https://two.example.com/?code=****&state=****",
+		},
+		{
+			name:      "redacted header takes precedence",
+			options:   []middleware.Option{redactCodeState, middleware.WithRedactedHeader("Location")},
+			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc"},
+			expected:  "****",
+		},
+		{
+			name:      "no redacted query params",
+			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc"},
+			expected:  "https://idp.example.com/authorize?foo=1&state=abc",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tel := telemetry.NewForTest(t)
+			cfg := middleware.NewConfig(tc.options...)
+
+			handler := middleware.Wrap(
+				http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					for _, location := range tc.locations {
+						w.Header().Add("Location", location)
+					}
+					w.WriteHeader(http.StatusFound)
+				}),
+				middleware.RequestInfo(),
+				middleware.Filter(cfg),
+				middleware.OpenTelemetry(tel.TracerProvider(), tel.MeterProvider(), cfg),
+			)
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+
+			var actual string
+			for _, span := range tel.Spans(t) {
+				for _, attr := range span.Attributes {
+					if string(attr.Key) == attrKey {
+						actual = attr.Value.AsString()
+					}
+				}
+			}
+			assert.Equal(t, tc.expected, actual)
+		})
+	}
+}
+
+func TestOpenTelemetryMiddleware_RedactedRefererQuery(t *testing.T) {
+	t.Parallel()
+
+	tel := telemetry.NewForTest(t)
+	cfg := middleware.NewConfig(middleware.WithRedactedQueryParam("code", "state"))
+	handler := middleware.Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusOK) }),
+		middleware.RequestInfo(),
+		middleware.Filter(cfg),
+		middleware.OpenTelemetry(tel.TracerProvider(), tel.MeterProvider(), cfg),
+	)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.Header.Set("Referer", "https://app.example.com/_proxy/callback?foo=1&Code=abc&%73tate=def#frag")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	var actual string
+	for _, span := range tel.Spans(t) {
+		for _, attr := range span.Attributes {
+			if string(attr.Key) == "http.header.referer" {
+				actual = attr.Value.AsString()
+			}
+		}
+	}
+	assert.Equal(t, "https://app.example.com/_proxy/callback?foo=1&Code=****&%73tate=****#frag", actual)
+}

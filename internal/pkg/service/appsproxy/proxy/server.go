@@ -172,7 +172,7 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 	mux.Handle("/", approuter.New(d))
 
 	// Wrap handler with middlewares
-	middlewareCfg := middleware.NewConfig()
+	middlewareCfg := middleware.NewConfig(middleware.WithRedactedQueryParam("code", "state"))
 	return middleware.Wrap(
 		mux,
 		stripInternalHeaders(),
