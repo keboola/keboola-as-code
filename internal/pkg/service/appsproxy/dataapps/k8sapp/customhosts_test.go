@@ -360,7 +360,7 @@ func TestCustomHosts_ConflictWithoutRoutedAtPicksTheLowerClaimName(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var objects []runtime.Object
+			objects := make([]runtime.Object, 0, len(tc.order))
 			for _, appID := range tc.order {
 				objects = append(objects, newClaim(appID+"-aaaa", "shared.example", claimOpts{routed: true, appID: appID, noRoutedAt: true}))
 			}
