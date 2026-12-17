@@ -86,7 +86,7 @@ func TestHandler_RedirectURIErrorShowsCallbackOnCustomHost(t *testing.T) {
 			pw, err := pagewriter.New(pageWriterDeps{})
 			require.NoError(t, err)
 
-			h := NewHandler(t.Context(), log.NewDebugLogger(), client.New(), cfg, testSessionStore(t), nil, pw, app, testOIDC(issuer, nil), nil)
+			h := NewHandler(t.Context(), log.NewDebugLogger(), client.New().WithTransport(idptest.Transport()), cfg, testSessionStore(t), nil, pw, app, testOIDC(issuer, nil), nil)
 			require.NoError(t, h.initErr)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+tc.host+config.InternalPrefix+"/callback?error="+tc.providerError, nil)
