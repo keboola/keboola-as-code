@@ -115,15 +115,11 @@ func spanRequestAttrs(cfg *Config, req *http.Request) (out []attribute.KeyValue)
 		attrs := make([]attribute.KeyValue, 0, len(req.Header))
 		for key, values := range req.Header {
 			key = strings.ToLower(key)
-			value := strings.Join(values, ";")
 			if key == "user-agent" {
 				// Skip, it is already present from otelhttp
 				continue
 			}
-			if _, found := cfg.redactedHeaders[key]; found {
-				value = maskedValue
-			}
-			attrs = append(attrs, attribute.String(attrRequestHeader+key, value))
+			attrs = append(attrs, attribute.String(attrRequestHeader+key, headerValue(cfg, key, values)))
 		}
 		sort.SliceStable(attrs, func(i, j int) bool {
 			return attrs[i].Key < attrs[j].Key
@@ -140,7 +136,7 @@ func spanResponseAttrs(cfg *Config, header http.Header) (out []attribute.KeyValu
 		attrs := make([]attribute.KeyValue, 0, len(header))
 		for key, values := range header {
 			key = strings.ToLower(key)
-			attrs = append(attrs, attribute.String(attrResponseHeader+key, responseHeaderValue(cfg, key, values)))
+			attrs = append(attrs, attribute.String(attrResponseHeader+key, headerValue(cfg, key, values)))
 		}
 		sort.SliceStable(attrs, func(i, j int) bool {
 			return attrs[i].Key < attrs[j].Key
@@ -150,25 +146,25 @@ func spanResponseAttrs(cfg *Config, header http.Header) (out []attribute.KeyValu
 	return out
 }
 
-func responseHeaderValue(cfg *Config, key string, values []string) string {
+func headerValue(cfg *Config, key string, values []string) string {
 	if _, found := cfg.redactedHeaders[key]; found {
 		return maskedValue
 	}
-	if key == "location" && len(cfg.redactedQueryParams) > 0 {
+	if (key == "location" || key == "referer") && len(cfg.redactedQueryParams) > 0 {
 		redacted := make([]string, len(values))
 		for i, value := range values {
-			redacted[i] = redactLocationQuery(value, cfg)
+			redacted[i] = redactURLQuery(value, cfg)
 		}
 		values = redacted
 	}
 	return strings.Join(values, ";")
 }
 
-// redactLocationQuery masks the values of the redacted query parameters in a redirect target.
-func redactLocationQuery(location string, cfg *Config) string {
-	base, rest, hasQuery := strings.Cut(location, "?")
+// redactURLQuery masks the values of the redacted query parameters in a URL.
+func redactURLQuery(rawURL string, cfg *Config) string {
+	base, rest, hasQuery := strings.Cut(rawURL, "?")
 	if !hasQuery {
-		return location
+		return rawURL
 	}
 	query, fragment, hasFragment := strings.Cut(rest, "#")
 	pairs := strings.Split(query, "&")

@@ -279,3 +279,29 @@ func TestOpenTelemetryMiddleware_RedactedLocationQuery(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenTelemetryMiddleware_RedactedRefererQuery(t *testing.T) {
+	t.Parallel()
+
+	tel := telemetry.NewForTest(t)
+	cfg := middleware.NewConfig(middleware.WithRedactedQueryParam("code", "state"))
+	handler := middleware.Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusOK) }),
+		middleware.RequestInfo(),
+		middleware.Filter(cfg),
+		middleware.OpenTelemetry(tel.TracerProvider(), tel.MeterProvider(), cfg),
+	)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.Header.Set("Referer", "https://app.example.com/_proxy/callback?foo=1&Code=abc&%73tate=def#frag")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	var actual string
+	for _, span := range tel.Spans(t) {
+		for _, attr := range span.Attributes {
+			if string(attr.Key) == "http.header.referer" {
+				actual = attr.Value.AsString()
+			}
+		}
+	}
+	assert.Equal(t, "https://app.example.com/_proxy/callback?foo=1&Code=****&%73tate=****#frag", actual)
+}
