@@ -31,6 +31,9 @@ type projectScopeDeps interface {
 
 type projectScopeConfig struct {
 	withoutMasterToken bool
+	// exchangerHTTPClient is the HTTP client for the auth-bridge resolver calls of
+	// ExchangeProgrammaticToken; nil falls back to the SDK default (http.DefaultClient).
+	exchangerHTTPClient *http.Client
 }
 
 type ProjectScopeOption func(c *projectScopeConfig)
@@ -39,6 +42,17 @@ type ProjectScopeOption func(c *projectScopeConfig)
 func WithoutMasterToken() ProjectScopeOption {
 	return func(c *projectScopeConfig) {
 		c.withoutMasterToken = true
+	}
+}
+
+// WithExchangerHTTPClient sets the HTTP client used for the auth-bridge resolver
+// calls in ExchangeProgrammaticToken (keboola.WithExchangerHTTPClient). It lets a
+// test route resolver calls through its own transport instead of swapping the
+// process-wide http.DefaultTransport. Nil (the default) keeps the SDK fallback to
+// http.DefaultClient.
+func WithExchangerHTTPClient(client *http.Client) ProjectScopeOption {
+	return func(c *projectScopeConfig) {
+		c.exchangerHTTPClient = client
 	}
 }
 

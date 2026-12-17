@@ -108,7 +108,14 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 		return prjScp, nil
 	}
 
-	return dependencies.ExchangeProgrammaticToken(ctx, pubReqScp, pubReqScp.KubernetesTokenPath(), tokenStr, projectID)
+	// Pass the scope's exchanger HTTP client through (set by tests via
+	// dependencies.WithExchangerHTTPClient), so resolver calls use that client
+	// instead of the SDK's http.DefaultClient fallback — no global transport swap.
+	var exchangeOpts []dependencies.ProjectScopeOption
+	if client := pubReqScp.ExchangerHTTPClient(); client != nil {
+		exchangeOpts = append(exchangeOpts, dependencies.WithExchangerHTTPClient(client))
+	}
+	return dependencies.ExchangeProgrammaticToken(ctx, pubReqScp, pubReqScp.KubernetesTokenPath(), tokenStr, projectID, exchangeOpts...)
 }
 
 func NewMockedProjectRequestScope(tb testing.TB, ctx context.Context, opts ...dependencies.MockedOption) (ProjectRequestScope, Mocked) {

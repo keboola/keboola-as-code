@@ -99,6 +99,11 @@ type MockedConfig struct {
 	useRealAPIs       bool
 	useRealHTTPClient bool
 	keboolaProjectAPI *keboola.AuthorizedAPI
+
+	// exchangerHTTPClient is passed to the auth-bridge exchanger (see
+	// WithExchangerHTTPClient ProjectScopeOption) so tests can route resolver
+	// calls through a transport they control.
+	exchangerHTTPClient *http.Client // set via WithMockedExchangerHTTPClient
 }
 
 type MockedOption func(c *MockedConfig)
@@ -225,6 +230,15 @@ func WithMultipleTokenVerification(v bool) MockedOption {
 func WithRealHTTPClient() MockedOption {
 	return func(c *MockedConfig) {
 		c.useRealHTTPClient = true
+	}
+}
+
+// WithMockedExchangerHTTPClient sets the HTTP client used for auth-bridge resolver
+// calls in ExchangeProgrammaticToken, so a test can register resolver responders on
+// its own transport instead of swapping http.DefaultTransport.
+func WithMockedExchangerHTTPClient(client *http.Client) MockedOption {
+	return func(c *MockedConfig) {
+		c.exchangerHTTPClient = client
 	}
 }
 
@@ -387,6 +401,12 @@ func (v *mocked) MockedHTTPTransport() *httpmock.MockTransport {
 		panic(errors.Errorf(`mocked dependencies have been created WithTestProject(...), there is no mocked HTTP transport`))
 	}
 	return v.mockedHTTPTransport
+}
+
+// ExchangerHTTPClient returns the HTTP client configured for auth-bridge resolver
+// calls, nil when none was set (the SDK then falls back to http.DefaultClient).
+func (v *mocked) ExchangerHTTPClient() *http.Client {
+	return v.config.exchangerHTTPClient
 }
 
 func (v *mocked) MockedDNSPort() int {
