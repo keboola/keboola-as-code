@@ -90,6 +90,7 @@ func (pw *Writer) writePage(w http.ResponseWriter, req *http.Request, page strin
 
 	// Send buffer
 	w.Header().Set("Content-Type", "text/html")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
