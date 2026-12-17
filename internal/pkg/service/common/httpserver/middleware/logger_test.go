@@ -96,3 +96,24 @@ func TestLoggerMiddleware_RedactedQueryParams(t *testing.T) {
 	assert.NotContains(t, logs, "secret")
 	assert.Contains(t, logs, "/cb?foo=bar&CODE=****&code=****&%63ode=****&St%61te=****&state=****&empty=&flag")
 }
+
+func TestLoggerMiddleware_RedactedQueryParamsAfterHash(t *testing.T) {
+	t.Parallel()
+
+	cfg := middleware.NewConfig(middleware.WithRedactedQueryParam("code"))
+	logger := log.NewDebugLogger()
+	handler := middleware.Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusOK) }),
+		middleware.RequestInfo(),
+		middleware.Filter(cfg),
+		middleware.Logger(logger, cfg),
+	)
+
+	// A request line is not split into URL and fragment: everything after "?" is the query.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/cb?foo=1#x&code=my-code", nil)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	logs := logger.AllMessages()
+	assert.NotContains(t, logs, "my-code")
+	assert.Contains(t, logs, "foo=1#x&code=****")
+}

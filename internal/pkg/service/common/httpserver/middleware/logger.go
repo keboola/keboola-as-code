@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"net/url"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -36,7 +37,16 @@ func Logger(baseLogger log.Logger, cfg Config) Middleware {
 					attribute.String("http.client.ip", log.Sanitize(ip.From(req).String())),
 					attribute.String("http.client.agent", userAgent),
 				).
-				Infof(req.Context(), "req %d %s", rw.StatusCode, log.Sanitize(redactURLQuery(req.URL.String(), &cfg)))
+				Infof(req.Context(), "req %d %s", rw.StatusCode, log.Sanitize(redactedRequestURL(req.URL, &cfg)))
 		})
 	}
+}
+
+func redactedRequestURL(u *url.URL, cfg *Config) string {
+	if len(cfg.redactedQueryParams) == 0 {
+		return u.String()
+	}
+	masked := *u
+	masked.RawQuery = redactQueryPairs(u.RawQuery, cfg)
+	return masked.String()
 }
