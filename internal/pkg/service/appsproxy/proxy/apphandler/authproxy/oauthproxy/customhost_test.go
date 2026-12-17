@@ -13,6 +13,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/config"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/pagewriter"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/testutil/idptest"
 )
 
 // The OIDC start on a custom host registers the callback of that host, keeps host-only cookies,
@@ -37,7 +38,7 @@ func TestHandler_StartOnCustomHost(t *testing.T) {
 			pw, err := pagewriter.New(pageWriterDeps{})
 			require.NoError(t, err)
 
-			h := NewHandler(t.Context(), log.NewDebugLogger(), client.New(), cfg, testSessionStore(t), nil, pw, app, testOIDC(issuer, nil), nil)
+			h := NewHandler(t.Context(), log.NewDebugLogger(), client.New().WithTransport(idptest.Transport()), cfg, testSessionStore(t), nil, pw, app, testOIDC(issuer, nil), nil)
 			require.NoError(t, h.initErr)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+tc.host+config.InternalPrefix+"/start?rd=/", nil)
