@@ -82,34 +82,59 @@ func NewProjectDeps(ctx context.Context, prjScp projectScopeDeps, tokenStr strin
 
 // setProjectScopeTelemetry records project/token attributes on the context and the
 // request span once the token is known. Shared by the legacy verify path
-// (NewProjectDeps) and the programmatic-token exchange path (ExchangeProgrammaticToken)
-// so both produce identical telemetry.
+// (NewProjectDeps) and the programmatic-token paths (ExchangeProgrammaticToken,
+// NewProjectDepsFromBearer) so all produce identical telemetry. The project always
+// comes from the token itself (token.ProjectID() == token.Owner.ID); the bearer and
+// exchange paths reject a token whose owner project does not match the requested
+// project before building the scope, so the attributes can never diverge.
 func setProjectScopeTelemetry(ctx context.Context, token keboola.Token) context.Context {
+	projectID := token.ProjectID()
 	ctx = ctxattr.ContextWith(
 		ctx,
-		attribute.String("projectId", cast.ToString(token.Owner.ID)),
+		attribute.String("projectId", cast.ToString(projectID)),
 		attribute.String("tokenId", token.ID),
 	)
 
 	if reqSpan, _ := middleware.RequestSpan(ctx); reqSpan != nil {
 		reqSpan.SetAttributes(
-			attribute.String("keboola.project.id", cast.ToString(token.Owner.ID)),
-			attribute.String("keboola.project.name", token.Owner.Name),
+			attribute.String("keboola.project.id", cast.ToString(projectID)),
 			attribute.String("keboola.storage.token.id", token.ID),
 			attribute.String("keboola.storage.token.description", token.Description),
 			attribute.Bool("keboola.storage.token.is_master", token.IsMaster),
+			attribute.String("keboola.project.name", token.Owner.Name),
 		)
 	}
 
 	return ctx
 }
 
+// requireMasterToken enforces the master-token requirement read from the token detail.
+// Shared by every project-scope builder (legacy verify, bearer, exchange) so the rule
+// lives in exactly one place. It must run BEFORE the authorized API is built.
+func requireMasterToken(cfg projectScopeConfig, token keboola.Token) error {
+	if !cfg.withoutMasterToken && !token.IsMaster {
+		return MasterTokenRequiredError{}
+	}
+	return nil
+}
+
+// newProjectScopeFromToken assembles the project scope from the token detail and the
+// authorized API built from it. Shared by every project-scope builder so a new scope
+// field is added in exactly one place.
+func newProjectScopeFromToken(token keboola.Token, api *keboola.AuthorizedAPI) *projectScope {
+	return &projectScope{
+		token:             token,
+		projectFeatures:   token.Owner.Features.ToMap(),
+		keboolaProjectAPI: api,
+	}
+}
+
 func newProjectScope(ctx context.Context, prjScp projectScopeDeps, token keboola.Token, opts ...ProjectScopeOption) (*projectScope, error) {
 	cfg := newProjectConfig(opts)
 
 	// Require master token
-	if !cfg.withoutMasterToken && !token.IsMaster {
-		return nil, MasterTokenRequiredError{}
+	if err := requireMasterToken(cfg, token); err != nil {
+		return nil, err
 	}
 
 	httpClient := prjScp.HTTPClient()
@@ -117,13 +142,8 @@ func newProjectScope(ctx context.Context, prjScp projectScopeDeps, token keboola
 	if err != nil {
 		return nil, err
 	}
-	v := &projectScope{
-		token:             token,
-		projectFeatures:   token.Owner.Features.ToMap(),
-		keboolaProjectAPI: api,
-	}
 
-	return v, nil
+	return newProjectScopeFromToken(token, api), nil
 }
 
 func (v *projectScope) check() {
