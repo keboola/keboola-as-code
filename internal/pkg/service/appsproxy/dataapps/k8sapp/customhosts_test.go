@@ -347,22 +347,31 @@ func TestCustomHosts_ConflictLatestRoutedAtWins(t *testing.T) {
 	}
 }
 
-func TestCustomHosts_ConflictWithoutRoutedAtIsDeterministic(t *testing.T) {
+func TestCustomHosts_ConflictWithoutRoutedAtPicksTheLowerClaimName(t *testing.T) {
 	t.Parallel()
 
-	d := newCustomHostsDeps(t)
-	client := newClaimFakeClient(true,
-		newClaim("111-aaaa", "shared.example", claimOpts{routed: true, appID: "111", noRoutedAt: true}),
-		newClaim("222-aaaa", "shared.example", claimOpts{routed: true, appID: "222", noRoutedAt: true}),
-	)
-	hosts, _ := startCustomHosts(t, d, client, newDiscoveryWithClaims(), testOwnHost)
-	requireSynced(t, hosts)
+	for _, tc := range []struct {
+		name  string
+		order []string
+	}{
+		{name: "lower name created first", order: []string{"111", "222"}},
+		{name: "lower name created last", order: []string{"222", "111"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	require.Eventually(t, func() bool { _, ok := routeTo(hosts, "shared.example"); return ok }, 5*time.Second, 10*time.Millisecond)
-	first, _ := routeTo(hosts, "shared.example")
-	for range 5 {
-		app, _ := routeTo(hosts, "shared.example")
-		assert.Equal(t, first, app)
+			var objects []runtime.Object
+			for _, appID := range tc.order {
+				objects = append(objects, newClaim(appID+"-aaaa", "shared.example", claimOpts{routed: true, appID: appID, noRoutedAt: true}))
+			}
+			d := newCustomHostsDeps(t)
+			client := newClaimFakeClient(true, objects...)
+			hosts, _ := startCustomHosts(t, d, client, newDiscoveryWithClaims(), testOwnHost)
+			requireSynced(t, hosts)
+
+			require.Eventually(t, func() bool { _, ok := routeTo(hosts, "shared.example"); return ok }, 5*time.Second, 10*time.Millisecond)
+			assert.Never(t, func() bool { app, _ := routeTo(hosts, "shared.example"); return app != "111" }, 200*time.Millisecond, 10*time.Millisecond)
+		})
 	}
 }
 
