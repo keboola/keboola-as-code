@@ -98,6 +98,8 @@ api:
         cleanupInterval: 1h0m0s
     # Path to a projected Kubernetes ServiceAccount token enabling programmatic-token (kbc_at_*/kbc_pat_*) exchange; empty disables it.
     kubernetesTokenPath: ""
+    # Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; on by default, requires kubernetesTokenPath. All sink/source token-mutating endpoints always keep the exchange.
+    bearerProjectScope: true
 distribution:
     # The maximum time to wait for creating a new session. Validation rules: required,minDuration=1s,maxDuration=1m
     grantTimeout: 5s

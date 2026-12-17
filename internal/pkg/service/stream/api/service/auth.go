@@ -5,12 +5,48 @@ import (
 	"strings"
 
 	"github.com/dimfeld/httptreemux/v5"
+	goa "goa.design/goa/v3/pkg"
 	"goa.design/goa/v3/security"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
+
+// requiresStorageTokenExchange reports whether the goa endpoint mutates a
+// Storage token for a Keboola table sink (tokenForSink/deleteToken), directly
+// or via the source->sink cascade. Those endpoints persist a Storage token for
+// the background execution of the sink, so a programmatic token must be
+// exchanged via the auth-bridge there, never passed on as a bearer.
+//
+// The function fails closed: only the explicitly allowlisted bearer-safe
+// endpoints return false, anything else - a missing, renamed, or newly added
+// goa.MethodKey - takes the auth-bridge exchange, which works for every
+// endpoint.
+func requiresStorageTokenExchange(method string) bool {
+	switch method {
+	// Bearer-safe endpoints: reads, statistics, source operations that do not
+	// touch a sink Storage token, and the sink/source version reads. A
+	// programmatic token may be passed on as a bearer there.
+	case "AggregationSources",
+		"ApiRootIndex", "ApiVersionIndex", "HealthCheck",
+		"CreateSource", "UpdateSource", "ListSources", "ListDeletedSources",
+		"GetSource", "GetSourceSettings", "UpdateSourceSettings", "TestSource",
+		"SourceStatisticsClear", "RotateSourceSecret",
+		"ListSourceVersions", "SourceVersionDetail", "RollbackSourceVersion",
+		"GetSink", "GetSinkSettings", "ListSinks", "ListDeletedSinks",
+		"SinkStatisticsTotal", "SinkStatisticsFiles", "SinkStatisticsClear",
+		"ListSinkVersions", "SinkVersionDetail",
+		"GetTask":
+		return false
+	default:
+		// Fail closed: all sink endpoints that create, update, enable, disable,
+		// undelete, change settings of, or roll back a sink, the source endpoints
+		// that cascade to their sinks or delete the source subtree, and any
+		// unknown method take the auth-bridge exchange.
+		return true
+	}
+}
 
 func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *security.APIKeyScheme) (context.Context, error) {
 	if scheme.Name != "storage-api-token" {
@@ -19,8 +55,16 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 
 	pubReqScp := ctx.Value(dependencies.PublicRequestScopeCtxKey).(dependencies.PublicRequestScope)
 
-	// Setup project request scope, it includes authentication
-	prjReqScp, err := dependencies.NewProjectRequestScope(ctx, pubReqScp, tokenStr)
+	// Setup project request scope, it includes authentication.
+	// All sink/source endpoints that mutate a sink Storage token keep the
+	// auth-bridge exchange for programmatic tokens even when the bearer
+	// project-scope builder is enabled: sink tasks persist a Storage token for
+	// background execution, so a bearer must never back a sink task.
+	var scopeOpts []dependencies.ProjectRequestScopeOption
+	if method, _ := ctx.Value(goa.MethodKey).(string); requiresStorageTokenExchange(method) {
+		scopeOpts = append(scopeOpts, dependencies.ForceAuthBridgeExchange())
+	}
+	prjReqScp, err := dependencies.NewProjectRequestScope(ctx, pubReqScp, tokenStr, scopeOpts...)
 	if err == nil {
 		ctx = context.WithValue(ctx, dependencies.ProjectRequestScopeCtxKey, prjReqScp)
 		ctx = context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, prjReqScp.KeboolaProjectAPI())
