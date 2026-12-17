@@ -70,3 +70,20 @@ func TestOAuthCallbackRefererNotInSpans(t *testing.T) {
 	assert.NotContains(t, spans, state)
 	assert.Contains(t, spans, "foo=visible", "other Referer query values are still recorded")
 }
+
+func TestOAuthCallbackQueryNotInAccessLog(t *testing.T) {
+	t.Parallel()
+	env := startRefreshEnv(t)
+
+	const code, state = "oauth-code-value-1f3a", "oauth-state-value-9c7d"
+	env.get(oidcHost, "/_proxy/callback?code="+code+"&state="+state+"&foo=visible", nil, nil)
+
+	var logs string
+	require.Eventually(t, func() bool {
+		logs = env.mocked.DebugLogger().AllMessages()
+		return strings.Contains(logs, "/_proxy/callback")
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.NotContains(t, logs, code)
+	assert.NotContains(t, logs, state)
+	assert.Contains(t, logs, "foo=visible", "other query values are still logged")
+}
