@@ -2,8 +2,6 @@ package middleware
 
 import (
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -38,31 +36,7 @@ func Logger(baseLogger log.Logger, cfg Config) Middleware {
 					attribute.String("http.client.ip", log.Sanitize(ip.From(req).String())),
 					attribute.String("http.client.agent", userAgent),
 				).
-				Infof(req.Context(), "req %d %s", rw.StatusCode, log.Sanitize(redactedURL(req.URL, cfg)))
+				Infof(req.Context(), "req %d %s", rw.StatusCode, log.Sanitize(redactURLQuery(req.URL.String(), &cfg)))
 		})
 	}
-}
-
-// redactedURL returns the URL with the values of the configured query parameters replaced by maskedValue.
-func redactedURL(u *url.URL, cfg Config) string {
-	if u.RawQuery == "" || len(cfg.redactedQueryParams) == 0 {
-		return u.String()
-	}
-	pairs := strings.Split(u.RawQuery, "&")
-	for i, pair := range pairs {
-		rawKey, _, hasValue := strings.Cut(pair, "=")
-		if !hasValue {
-			continue
-		}
-		key, err := url.QueryUnescape(rawKey)
-		if err != nil {
-			key = rawKey
-		}
-		if _, found := cfg.redactedQueryParams[strings.ToLower(key)]; found {
-			pairs[i] = rawKey + "=" + maskedValue
-		}
-	}
-	masked := *u
-	masked.RawQuery = strings.Join(pairs, "&")
-	return masked.String()
 }
