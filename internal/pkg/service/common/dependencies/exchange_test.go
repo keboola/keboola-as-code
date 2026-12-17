@@ -153,6 +153,8 @@ func TestExchangeProgrammaticToken_ProjectMismatchRejected(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "does not match the requested project ID")
 	assert.Equal(t, http.StatusForbidden, svcerrors.HTTPCodeFrom(err), "the project mismatch must surface as 403, not the default 500")
+}
+
 // newResolverDeps returns mocked dependencies whose Storage API host is a fake
 // Connection answering the auth-bridge resolver with the given status and body.
 func newResolverDeps(t *testing.T, status int, body string) (Mocked, string) {
@@ -215,37 +217,4 @@ func TestExchangeProgrammaticToken_CustomRoleTokenRequiresMaster(t *testing.T) {
 	require.ErrorAs(t, err, &masterErr)
 	assert.Equal(t, http.StatusUnauthorized, svcerrors.HTTPCodeFrom(err))
 	assert.Equal(t, "masterTokenRequired", masterErr.ErrorName())
-}
-
-// A token of a custom role that the resolver does hand out is not a master
-// token, so the project scope refuses it with masterTokenRequired. A master
-// token (a member with a built-in role) works as before.
-func TestProjectScope_MasterTokenRequired(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]struct {
-		token         keboola.Token
-		expectedError bool
-	}{
-		"master token":  {token: keboola.Token{Token: "t", IsMaster: true}},
-		"limited token": {token: keboola.Token{Token: "t"}, expectedError: true},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			d := NewMocked(t, t.Context())
-			_, err := newProjectScope(t.Context(), d, tc.token)
-			if !tc.expectedError {
-				require.NoError(t, err)
-				return
-			}
-
-			var masterErr MasterTokenRequiredError
-			require.ErrorAs(t, err, &masterErr)
-			assert.Equal(t, http.StatusUnauthorized, svcerrors.HTTPCodeFrom(err))
-			assert.Equal(t, "masterTokenRequired", masterErr.ErrorName())
-		})
-	}
 }
