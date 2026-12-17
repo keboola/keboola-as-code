@@ -140,14 +140,7 @@ func spanResponseAttrs(cfg *Config, header http.Header) (out []attribute.KeyValu
 		attrs := make([]attribute.KeyValue, 0, len(header))
 		for key, values := range header {
 			key = strings.ToLower(key)
-			value := strings.Join(values, ";")
-			if key == "location" {
-				value = redactLocationQuery(value, cfg)
-			}
-			if _, found := cfg.redactedHeaders[key]; found {
-				value = maskedValue
-			}
-			attrs = append(attrs, attribute.String(attrResponseHeader+key, value))
+			attrs = append(attrs, attribute.String(attrResponseHeader+key, responseHeaderValue(cfg, key, values)))
 		}
 		sort.SliceStable(attrs, func(i, j int) bool {
 			return attrs[i].Key < attrs[j].Key
@@ -155,6 +148,20 @@ func spanResponseAttrs(cfg *Config, header http.Header) (out []attribute.KeyValu
 		out = append(out, attrs...)
 	}
 	return out
+}
+
+func responseHeaderValue(cfg *Config, key string, values []string) string {
+	if _, found := cfg.redactedHeaders[key]; found {
+		return maskedValue
+	}
+	if key == "location" && len(cfg.redactedQueryParams) > 0 {
+		redacted := make([]string, len(values))
+		for i, value := range values {
+			redacted[i] = redactLocationQuery(value, cfg)
+		}
+		values = redacted
+	}
+	return strings.Join(values, ";")
 }
 
 // redactLocationQuery masks the values of the redacted query parameters in a redirect target.
