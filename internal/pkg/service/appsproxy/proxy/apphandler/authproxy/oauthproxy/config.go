@@ -61,9 +61,11 @@ func callbackURL(app api.AppConfig, publicURL *url.URL) string {
 }
 
 func providerUnavailableError(err error) error {
+	const msg = "identity provider unavailable"
 	return svcErrors.
-		NewServiceUnavailableError(errors.PrefixError(err, "identity provider unavailable")).
-		WithUserMessage("The identity provider is temporarily unavailable. Please try again in a moment.")
+		NewServiceUnavailableError(errors.New(msg)).
+		WithUserMessage("The identity provider is temporarily unavailable. Please try again in a moment.").
+		WithLogMessage(errors.Format(errors.PrefixError(err, msg), errors.FormatWithUnwrap(), errors.FormatWithStack()))
 }
 
 func proxyConfig(
@@ -88,6 +90,10 @@ func proxyConfig(
 	if err != nil {
 		return nil, err
 	}
+	if err := validateProviderEndpoints(proxyProvider); err != nil {
+		return nil, err
+	}
+
 	if scope := scopes.scope(ctx, proxyProvider); scope != "" {
 		proxyProvider.Scope = scope
 	}

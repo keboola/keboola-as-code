@@ -21,6 +21,7 @@ type apiScope struct {
 	apiPublicURL        *url.URL
 	httpSourcePublicURL *url.URL
 	kubernetesTokenPath string
+	bearerProjectScope  bool
 }
 
 func NewAPIScope(serviceScp ServiceScope, distScp dependencies.DistributionScope, taskScp dependencies.TaskScope, cfg config.Config) (v APIScope, err error) {
@@ -64,6 +65,7 @@ func newAPIScope(svcScope ServiceScope, distScp dependencies.DistributionScope, 
 	d.httpSourcePublicURL = cfg.Source.HTTP.PublicURL
 
 	d.kubernetesTokenPath = cfg.API.KubernetesTokenPath
+	d.bearerProjectScope = cfg.API.BearerProjectScope
 	return d
 }
 
@@ -83,4 +85,8 @@ func (v *apiScope) HTTPSourcePublicURL() *url.URL {
 
 func (v *apiScope) KubernetesTokenPath() string {
 	return v.kubernetesTokenPath
+}
+
+func (v *apiScope) BearerProjectScope() bool {
+	return v.bearerProjectScope
 }
