@@ -80,6 +80,25 @@ func TestSyncMap_Delete(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestSyncMap_DeleteIf(t *testing.T) {
+	t.Parallel()
+
+	m := syncmap.New[string, int](func(string) *int {
+		v := 0
+		return &v
+	})
+	current := m.GetOrInit("a")
+	other := 1
+
+	assert.False(t, m.DeleteIf("a", &other), "an item that is not the current one must not remove the entry")
+	assert.Same(t, current, m.GetOrInit("a"), "the entry is kept")
+
+	assert.False(t, m.DeleteIf("missing", &other))
+
+	assert.True(t, m.DeleteIf("a", current))
+	assert.NotSame(t, current, m.GetOrInit("a"), "after DeleteIf the key is re-initialised")
+}
+
 func TestSyncMap_RangeWalksEveryItem(t *testing.T) {
 	t.Parallel()
 
