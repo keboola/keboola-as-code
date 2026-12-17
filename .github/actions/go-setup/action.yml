@@ -91,7 +91,7 @@ runs:
       with:
         path: |
           ${{ env.GODIRS }}/bin
-        key: ${{ runner.os }}-go-${{ env.GO_VERSION }}-${{ inputs.cache-version }}-tools-${{ hashFiles('scripts/install-golangci-lint.sh') }}
+        key: ${{ runner.os }}-go-${{ env.GO_VERSION }}-${{ inputs.cache-version }}-tools-${{ hashFiles('scripts/install-golangci-lint.sh', '.github/actions/go-setup/action.yml') }}
 
     # Load dependencies - Go modules to skip download
     - name: Load Go modules cache
@@ -135,12 +135,14 @@ runs:
 
     - name: Install Task
       shell: bash
+      env:
+        TASK_VERSION: v3.55.0
       run: |
         TASK_PATH="$(go env GOBIN)/task"
 
         if [ ! -f "$TASK_PATH" ]; then
           echo "Installing Task..."
-          sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d -b "$(go env GOBIN)"
+          go install github.com/go-task/task/v3/cmd/task@${TASK_VERSION}
           echo "Installed Task $(task --version)"
         else
           echo "Using cached Task $(task --version)"

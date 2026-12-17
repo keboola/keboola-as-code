@@ -101,6 +101,11 @@ type APIScope interface {
 	// KubernetesTokenPath is the projected ServiceAccount token path enabling
 	// programmatic-token exchange; empty disables it (see config.API).
 	KubernetesTokenPath() string
+	// BearerProjectScope selects the bearer project-scope builder for programmatic
+	// tokens instead of the auth-bridge exchange; on by default (see config.API).
+	// All sink/source endpoints that mutate a sink Storage token always keep the
+	// exchange (see ForceAuthBridgeExchange).
+	BearerProjectScope() bool
 }
 
 type PublicRequestScope interface {
