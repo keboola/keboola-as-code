@@ -13,6 +13,7 @@ import (
 
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/pagewriter"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/testutil/idptest"
 )
 
 func TestHandler_LegacyTicketKeepsTheHostTicketTimestamp(t *testing.T) {
@@ -22,7 +23,7 @@ func TestHandler_LegacyTicketKeepsTheHostTicketTimestamp(t *testing.T) {
 	cfg, app, _, _ := testProxyConfigEnv(t, `[]`)
 	pw, err := pagewriter.New(pageWriterDeps{})
 	require.NoError(t, err)
-	h := NewHandler(t.Context(), log.NewDebugLogger(), client.New(), cfg, testSessionStore(t), nil, pw, app, testOIDC(issuer, nil), nil)
+	h := NewHandler(t.Context(), log.NewDebugLogger(), client.New().WithTransport(idptest.Transport()), cfg, testSessionStore(t), nil, pw, app, testOIDC(issuer, nil), nil)
 	require.NoError(t, h.initErr)
 	secret, err := h.proxyConfig.Cookie.GetSecret()
 	require.NoError(t, err)
