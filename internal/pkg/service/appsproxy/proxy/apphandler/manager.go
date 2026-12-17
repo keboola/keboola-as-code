@@ -219,7 +219,6 @@ func (m *Manager) handlerFor(ctx context.Context, result appconfig.AppConfigResu
 	}
 
 	if !m.hostRouted(result) {
-		// DeleteIf takes the wrapper out of the cache before the eviction callback runs, which then finds nothing to cancel.
 		wrapper.releaseLocked("host not routed")
 		m.handlers.DeleteIf(handlerKeyFor(result), wrapper)
 		return m.newErrorHandler(ctx, api.AppConfig{ID: result.Workload.AppID}, hostNotRoutedError(result))
