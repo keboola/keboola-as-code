@@ -63,7 +63,7 @@ func TestCustomHostsThroughTheProxy(t *testing.T) {
 	appServer := testutil.StartAppServer(t, pm)
 	t.Cleanup(appServer.Close)
 
-	apps := testDataApps(testutil.AppServerURL(t, appServer), testAuthProviders(t, pm))
+	apps := testDataApps(testutil.AppServerURL(t, appServer), testAuthProviders(t))
 	appsAPI.Register(apps)
 
 	objects := makeDefaultK8sObjects(apps, testutil.AppServerURL(t, appServer).String())
