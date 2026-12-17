@@ -55,22 +55,15 @@ type API struct {
 	// programmatic tokens (kbc_at_*/kbc_pat_*) are exchanged for the project's Storage
 	// token via Connection's auth-bridge; empty disables programmatic-token support.
 	KubernetesTokenPath string `configKey:"kubernetesTokenPath" configUsage:"Path to a projected Kubernetes ServiceAccount token enabling programmatic-token (kbc_at_*/kbc_pat_*) exchange; empty disables it."`
-	// BearerProjectScope selects the second project-scope builder for programmatic tokens
+	// BearerProjectScope selects the project-scope builder for programmatic tokens
 	// (kbc_at_*/kbc_pat_*): the bearer is verified via tokens/verify called with the bearer
 	// and the X-KBC-ProjectId header, and the project scope then sends both headers on every
-	// outgoing request, instead of exchanging the token via the auth-bridge. Off by default;
-	// when off, the exchange path is used, which rejects with 403 a resolved token whose
-	// owner project does not match the requested project ID.
-	//
-	// KNOWN LIMITATION (DMD-3514): with the flag on, async source/sink tasks keep using the
-	// caller's short-lived bearer after the request returns (up to the task timeout). If the
-	// bearer expires or is revoked mid-task, DeleteSource has already purged the definitions,
-	// so the cascade cleanup gets 401 and leaves orphaned tables and buckets. The flag
-	// defaults to false in this PR and MUST NOT be enabled in production until follow-up
-	// PR #2735 (DMD-3521, Stream pass-on) lands, which explicitly forces the auth-bridge
-	// exchange for async source/sink tasks (including the DeleteSource cascade cleanup)
-	// while keeping request-time calls on bearer pass-on.
-	BearerProjectScope bool `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; off by default. Do NOT enable in production until PR #2735 (DMD-3521) lands: async source/sink tasks would otherwise keep using the caller's short-lived bearer and can leave orphaned tables/buckets on mid-task expiry."`
+	// outgoing request, instead of exchanging the token via the auth-bridge. On by default;
+	// when off, the exchange path is used unchanged. Programmatic-token support requires
+	// KubernetesTokenPath to be set either way. All 12 sink/source token-mutating endpoints
+	// always keep the auth-bridge exchange regardless of this flag, because sink tasks
+	// persist a Storage token for background execution.
+	BearerProjectScope bool `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; on by default, requires kubernetesTokenPath. All sink/source token-mutating endpoints always keep the exchange."`
 }
 
 func New() Config {
@@ -84,9 +77,10 @@ func New() Config {
 		Etcd:            etcdclient.NewConfig(),
 		Metrics:         prometheus.NewConfig(),
 		API: API{
-			Listen:    "0.0.0.0:8000",
-			PublicURL: &url.URL{Scheme: "http", Host: "localhost:8000"},
-			Task:      task.NewNodeConfig(),
+			Listen:             "0.0.0.0:8000",
+			PublicURL:          &url.URL{Scheme: "http", Host: "localhost:8000"},
+			Task:               task.NewNodeConfig(),
+			BearerProjectScope: true,
 		},
 		Distribution:           distribution.NewConfig(),
 		Source:                 source.NewConfig(),
