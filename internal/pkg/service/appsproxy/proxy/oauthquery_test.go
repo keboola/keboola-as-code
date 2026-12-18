@@ -134,17 +134,16 @@ func TestSecretQueryNotInServerSpans(t *testing.T) {
 }
 
 func TestSecretQueryNotInRefererSpans(t *testing.T) {
-	t.Parallel()
-	env := startRefreshEnv(t)
+	env, recorder := startTracedRefreshEnv(t)
 
 	page := "https://" + oidcHost + "/page?" + secretQuery()
 	env.get(oidcHost, "/_proxy/assets/styles.css", nil, map[string]string{"Referer": page})
 
-	spans := env.serverSpans("http.header.referer")
+	spans := exportedSpans(t, recorder, "styles.css")
 	for key, value := range secretQueryValues {
 		assert.NotContains(t, spans, value, key)
 	}
-	assert.Contains(t, spans, "foo=visible", "other Referer query values are still recorded")
+	assert.NotContains(t, spans, "http.header.referer", "the Referer header is not on the allowlist")
 }
 
 func TestSecretQueryNotInAccessLog(t *testing.T) {

@@ -157,12 +157,11 @@ func expectedSpans(tel telemetry.ForTest) tracetest.SpanStubs {
 				attribute.String("user_agent.original", "my-user-agent"),
 				attribute.String("client.address", "192.0.2.1"),
 				attribute.String("url.path", "/api/item/123/my-secret-1"),
-				attribute.String("url.query", "foo=bar&secret2=****"),
+				attribute.String("url.query", "foo=bar&secret2=****&token=****"),
 				attribute.String("network.protocol.version", "1.1"),
 				attribute.String("http.request_id", "<dynamic>"),
 				attribute.String("span.kind", "server"),
 				attribute.String("span.type", "web"),
-				attribute.String("url.query", "foo=bar&secret2=****&token=****"),
 				attribute.String("http.header.x-storageapi-token", "****"),
 				attribute.String("resource.name", "/api/item/:id/:secret1 MyEndpoint"),
 				attribute.String("http.route", "/api/item/:id/:secret1"),
@@ -343,7 +342,7 @@ func TestOpenTelemetryMiddleware_AllowedHeaders(t *testing.T) {
 	}, actual)
 }
 
-// Stream redacts no query param: the span keeps the query as sent, in one url.query attribute.
+// Without redacted query params, the span keeps the query as sent, in one url.query attribute.
 func TestOpenTelemetryMiddleware_QueryWithoutRedactedParams(t *testing.T) {
 	t.Parallel()
 
