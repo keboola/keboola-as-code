@@ -9,7 +9,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/keboola/go-opentelemetry/teltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
@@ -17,6 +16,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/config"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/api"
 	proxyDependencies "github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dependencies"
@@ -77,11 +77,11 @@ func (a *upstreamApp) lastHeader(t *testing.T) http.Header {
 
 // newTracedProxy starts the proxy handler with the app "123" on the given upstream. The proxy makes its spans with
 // the global provider of the recorder, as it does with the provider of Init in production.
-func newTracedProxy(t *testing.T, upstream *url.URL) (http.Handler, *teltest.Recorder, proxyDependencies.Mocked) {
+func newTracedProxy(t *testing.T, upstream *url.URL) (http.Handler, *spanRecorder, proxyDependencies.Mocked) {
 	t.Helper()
 
 	// The recorder sets the global providers, so these tests must not run in parallel.
-	tel, recorder := teltest.NewRecorder(t)
+	tel, recorder := newSpanRecorder(t)
 
 	ctx := t.Context()
 	pm := osAssignedPorts{}
@@ -112,6 +112,7 @@ func newTracedProxy(t *testing.T, upstream *url.URL) (http.Handler, *teltest.Rec
 		makeDefaultK8sObjects(apps, upstream.String()),
 		dependencies.WithRealHTTPClient(),
 		dependencies.WithTelemetry(telemetry.NewForTestWithTracerProvider(t, tel.TracerProvider())),
+		dependencies.WithDebugLogger(log.NewDebugLogger(log.WithTraceIDs())),
 	)
 	registerDefaultK8sApps(t, d.AppStateWatcher())
 
@@ -153,7 +154,7 @@ func spanStrings(span sdktrace.ReadOnlySpan) []string {
 	return out
 }
 
-func assertNoSecretInSpans(t *testing.T, recorder *teltest.Recorder, secrets ...string) {
+func assertNoSecretInSpans(t *testing.T, recorder *spanRecorder, secrets ...string) {
 	t.Helper()
 	require.NotEmpty(t, recorder.Spans())
 	for _, span := range recorder.Spans() {
@@ -166,7 +167,7 @@ func assertNoSecretInSpans(t *testing.T, recorder *teltest.Recorder, secrets ...
 }
 
 // clientSpans returns the CLIENT spans that call the upstream app.
-func clientSpans(recorder *teltest.Recorder, upstream *url.URL) []sdktrace.ReadOnlySpan {
+func clientSpans(recorder *spanRecorder, upstream *url.URL) []sdktrace.ReadOnlySpan {
 	var out []sdktrace.ReadOnlySpan
 	for _, span := range recorder.Spans() {
 		if span.SpanKind() != trace.SpanKindClient {
@@ -182,7 +183,7 @@ func clientSpans(recorder *teltest.Recorder, upstream *url.URL) []sdktrace.ReadO
 	return out
 }
 
-func serverSpans(recorder *teltest.Recorder) []sdktrace.ReadOnlySpan {
+func serverSpans(recorder *spanRecorder) []sdktrace.ReadOnlySpan {
 	var out []sdktrace.ReadOnlySpan
 	for _, span := range recorder.Spans() {
 		if span.SpanKind() == trace.SpanKindServer {

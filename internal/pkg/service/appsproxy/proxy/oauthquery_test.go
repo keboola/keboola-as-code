@@ -8,16 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/keboola/go-opentelemetry/teltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // startTracedRefreshEnv starts the env with the spans of the app in the recorder. The recorder sets the global
 // providers, so the tests that use it must not run in parallel.
-func startTracedRefreshEnv(t *testing.T) (*previewEnv, *teltest.Recorder) {
+func startTracedRefreshEnv(t *testing.T) (*previewEnv, *spanRecorder) {
 	t.Helper()
-	tel, recorder := teltest.NewRecorder(t)
+	tel, recorder := newSpanRecorder(t)
 	env := startPreviewEnvWithTelemetry(t, tel, withAppUserTokenKeys(appTokenSigningKeys(t, "k1"), "k1"))
 	env.withOIDCWorkspace()
 	env.syncClock()
@@ -25,7 +24,7 @@ func startTracedRefreshEnv(t *testing.T) (*previewEnv, *teltest.Recorder) {
 }
 
 // exportedSpans returns all strings of the spans once they contain marker.
-func exportedSpans(t *testing.T, recorder *teltest.Recorder, marker string) string {
+func exportedSpans(t *testing.T, recorder *spanRecorder, marker string) string {
 	t.Helper()
 	var spans string
 	require.Eventually(t, func() bool {
