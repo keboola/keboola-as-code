@@ -6,8 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
-	"github.com/DataDog/dd-trace-go/v2/profiler"
+	kbotel "github.com/keboola/go-opentelemetry"
 	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/requests"
 	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/version"
 	"go.opentelemetry.io/otel/metric"
@@ -22,7 +21,6 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/entrypoint"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/servicectx"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
-	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/datadog"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/metric/prometheus"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/pprof"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
@@ -70,28 +68,19 @@ func run(ctx context.Context, cfg config.Config, _ []string) error {
 		}()
 	}
 
-	// Datadog profiler
-	if cfg.Datadog.Enabled && cfg.Datadog.Profiler.Enabled {
-		logger.Infof(ctx, "Datadog profiler enabled")
-		if err := profiler.Start(profiler.WithProfileTypes(cfg.Datadog.Profiler.ProfilerTypes()...)); err != nil {
-			return err
-		}
-		defer profiler.Stop()
+	// Setup telemetry, the spans are flushed after the other shutdown callbacks
+	otelTel, err := kbotel.Init(ctx)
+	if err != nil {
+		return err
 	}
-
-	// Setup telemetry
+	proc.OnShutdown(func(ctx context.Context) {
+		if err := otelTel.Shutdown(ctx); err != nil {
+			logger.Errorf(ctx, "cannot flush telemetry: %s", err)
+		}
+	})
 	tel, err := telemetry.New(
 		func() (trace.TracerProvider, error) {
-			if cfg.Datadog.Enabled {
-				return datadog.NewTracerProvider(
-					logger, proc,
-					tracer.WithRuntimeMetrics(),
-					tracer.WithSamplingRules(tracer.TraceSamplingRules(tracer.Rule{Rate: 1.0})),
-					tracer.WithAnalyticsRate(1.0),
-					tracer.WithDebugMode(cfg.Datadog.Debug),
-				), nil
-			}
-			return nil, nil
+			return otelTel.TracerProvider(), nil
 		},
 		func() (metric.MeterProvider, error) {
 			return prometheus.ServeMetrics(ctx, cfg.Metrics, logger, proc, ServiceName)

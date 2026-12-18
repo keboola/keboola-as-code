@@ -1,0 +1,338 @@
+package proxy_test
+
+import (
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync"
+	"testing"
+
+	"github.com/keboola/go-opentelemetry/teltest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/config"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/api"
+	proxyDependencies "github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/testutil"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
+)
+
+const (
+	secretCode   = "secret-oauth-code-4711"
+	secretState  = "secret-oauth-state-4712"
+	secretCookie = "secret-cookie-4713"
+	secretBearer = "secret-bearer-4714"
+	secretAPIKey = "secret-api-key-4715"
+	callerTrace  = "0af7651916cd43dd8448eb211c80319c"
+	callerSpan   = "b7ad6b7169203331"
+)
+
+// upstreamApp is a data app that records the headers of the requests it gets.
+type upstreamApp struct {
+	*httptest.Server
+	lock    sync.Mutex
+	headers []http.Header
+}
+
+func startUpstreamApp(t *testing.T) *upstreamApp {
+	t.Helper()
+
+	app := &upstreamApp{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/fail", func(w http.ResponseWriter, r *http.Request) {
+		app.record(r)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		app.record(r)
+		_, _ = w.Write([]byte("ok"))
+	})
+	app.Server = httptest.NewServer(mux)
+	t.Cleanup(app.Close)
+	return app
+}
+
+func (a *upstreamApp) record(r *http.Request) {
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	a.headers = append(a.headers, r.Header.Clone())
+}
+
+func (a *upstreamApp) lastHeader(t *testing.T) http.Header {
+	t.Helper()
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	require.NotEmpty(t, a.headers, "the upstream app got no request")
+	return a.headers[len(a.headers)-1]
+}
+
+// newTracedProxy starts the proxy handler with the app "123" on the given upstream. The proxy makes its spans with
+// the global provider of the recorder, as it does with the provider of Init in production.
+func newTracedProxy(t *testing.T, upstream *url.URL) (http.Handler, *teltest.Recorder, proxyDependencies.Mocked) {
+	t.Helper()
+
+	// The recorder sets the global providers, so these tests must not run in parallel.
+	tel, recorder := teltest.NewRecorder(t)
+
+	ctx := t.Context()
+	pm := osAssignedPorts{}
+	appsAPI := testutil.StartDataAppsAPI(t, pm)
+	t.Cleanup(appsAPI.Close)
+
+	cfg := config.New()
+	cfg.API.PublicURL, _ = url.Parse("https://hub.keboola.local")
+	cfg.SandboxesAPI.URL = appsAPI.URL
+	cfg.CsrfTokenSalt = "abc"
+
+	apps := []api.AppConfig{{
+		ID:             "123",
+		Name:           "public",
+		AppSlug:        new("PUBLIC"),
+		ProjectID:      "456",
+		UpstreamAppURL: upstream.String(),
+		AuthRules: []api.Rule{{
+			Type:         api.RulePathPrefix,
+			Value:        "/",
+			AuthRequired: new(false),
+		}},
+	}}
+	appsAPI.Register(apps)
+
+	d, mocked := proxyDependencies.NewMockedServiceScopeWithK8sObjects(
+		t, ctx, cfg,
+		makeDefaultK8sObjects(apps, upstream.String()),
+		dependencies.WithRealHTTPClient(),
+		dependencies.WithTelemetry(telemetry.NewForTestWithTracerProvider(t, tel.TracerProvider())),
+	)
+	registerDefaultK8sApps(t, d.AppStateWatcher())
+
+	return proxy.NewHandler(ctx, d), recorder, mocked
+}
+
+func serve(t *testing.T, handler http.Handler, target string, header http.Header) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	maps.Copy(req.Header, header)
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// spanStrings returns every string a span exports: the name, the status, the attributes, the events and the links.
+func spanStrings(span sdktrace.ReadOnlySpan) []string {
+	out := []string{span.Name(), span.Status().Description}
+	add := func(attrs []attribute.KeyValue) {
+		for _, kv := range attrs {
+			out = append(out, string(kv.Key))
+			switch kv.Value.Type() {
+			case attribute.STRING:
+				out = append(out, kv.Value.AsString())
+			case attribute.STRINGSLICE:
+				out = append(out, kv.Value.AsStringSlice()...)
+			default:
+			}
+		}
+	}
+	add(span.Attributes())
+	for _, event := range span.Events() {
+		out = append(out, event.Name)
+		add(event.Attributes)
+	}
+	for _, link := range span.Links() {
+		add(link.Attributes)
+	}
+	return out
+}
+
+func assertNoSecretInSpans(t *testing.T, recorder *teltest.Recorder, secrets ...string) {
+	t.Helper()
+	require.NotEmpty(t, recorder.Spans())
+	for _, span := range recorder.Spans() {
+		for _, value := range spanStrings(span) {
+			for _, secret := range secrets {
+				assert.NotContainsf(t, value, secret, "span %q exports a secret", span.Name())
+			}
+		}
+	}
+}
+
+// clientSpans returns the CLIENT spans that call the upstream app.
+func clientSpans(recorder *teltest.Recorder, upstream *url.URL) []sdktrace.ReadOnlySpan {
+	var out []sdktrace.ReadOnlySpan
+	for _, span := range recorder.Spans() {
+		if span.SpanKind() != trace.SpanKindClient {
+			continue
+		}
+		for _, kv := range span.Attributes() {
+			if kv.Key == "server.address" && kv.Value.AsString() == upstream.Hostname() {
+				out = append(out, span)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func serverSpans(recorder *teltest.Recorder) []sdktrace.ReadOnlySpan {
+	var out []sdktrace.ReadOnlySpan
+	for _, span := range recorder.Spans() {
+		if span.SpanKind() == trace.SpanKindServer {
+			out = append(out, span)
+		}
+	}
+	return out
+}
+
+func TestTracing_OAuthCodeAndStateAreMaskedOnProxiedRequest(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	rec := serve(t, handler, "https://public-123.hub.keboola.local/path?code="+secretCode+"&state="+secretState+"&page=2", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// The test is only meaningful when the client span exists: a request without a parent span makes no span.
+	clients := clientSpans(recorder, upstream)
+	require.Len(t, clients, 1, "no CLIENT span for the call to the upstream app")
+	assert.NotEmpty(t, upstreamApp.lastHeader(t).Get("Traceparent"), "the upstream app got no trace header")
+	require.NotEmpty(t, serverSpans(recorder))
+
+	// The URL of the call to the app is cut to the host, the path and the query of end users are not exported.
+	attrs := attribute.NewSet(clients[0].Attributes()...)
+	fullURL, _ := attrs.Value("url.full")
+	assert.Equal(t, upstreamApp.URL, fullURL.AsString())
+	for _, key := range []attribute.Key{"url.path", "url.query", "http.target"} {
+		assert.Falsef(t, attrs.HasValue(key), "the CLIENT span has %s", key)
+	}
+
+	assertNoSecretInSpans(t, recorder, secretCode, secretState)
+}
+
+func TestTracing_OAuthCodeAndStateAreMaskedOnCallback(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	serve(t, handler, "https://public-123.hub.keboola.local/_proxy/callback?code="+secretCode+"&state="+secretState, nil)
+
+	require.NotEmpty(t, serverSpans(recorder))
+	assertNoSecretInSpans(t, recorder, secretCode, secretState)
+}
+
+func TestTracing_OAuthCodeAndStateAreMaskedWhenUpstreamFails(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	// The transport error carries the URL of the request in its text.
+	upstreamApp.Close()
+	rec := serve(t, handler, "https://public-123.hub.keboola.local/path?code="+secretCode+"&state="+secretState, nil)
+	require.GreaterOrEqual(t, rec.Code, http.StatusBadRequest)
+
+	clients := clientSpans(recorder, upstream)
+	require.Len(t, clients, 1, "no CLIENT span for the call to the upstream app")
+	assert.Equal(t, codes.Error, clients[0].Status().Code)
+
+	assertNoSecretInSpans(t, recorder, secretCode, secretState)
+}
+
+func TestTracing_SecretHeadersAreNotOnSpans(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	serve(t, handler, "https://public-123.hub.keboola.local/path", http.Header{
+		"Cookie":        {"session=" + secretCookie},
+		"Authorization": {"Bearer " + secretBearer},
+		"X-Api-Key":     {secretAPIKey},
+	})
+
+	require.NotEmpty(t, serverSpans(recorder))
+	assertNoSecretInSpans(t, recorder, secretCookie, secretBearer, secretAPIKey)
+}
+
+func TestTracing_SecretHeadersAreNotOnSpansOfAPIRequest(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	serve(t, handler, "https://hub.keboola.local/_proxy/api/v1/health-check", http.Header{
+		"Authorization": {"Bearer " + secretBearer},
+		"X-Api-Key":     {secretAPIKey},
+	})
+
+	// The proxy server span and the span of the API server in it.
+	require.Len(t, serverSpans(recorder), 2)
+	assertNoSecretInSpans(t, recorder, secretBearer, secretAPIKey)
+}
+
+func TestTracing_IncomingTraceparentIsLinkedNotContinued(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	serve(t, handler, "https://public-123.hub.keboola.local/path", http.Header{
+		"Traceparent": {"00-" + callerTrace + "-" + callerSpan + "-01"},
+	})
+
+	servers := serverSpans(recorder)
+	require.Len(t, servers, 1)
+	server := servers[0]
+	assert.False(t, server.Parent().IsValid(), "the span of an end-user request must be a new root")
+	assert.NotEqual(t, callerTrace, server.SpanContext().TraceID().String())
+	require.Len(t, server.Links(), 1)
+	assert.Equal(t, callerTrace, server.Links()[0].SpanContext.TraceID().String())
+
+	// The app gets the trace of the proxy, not the trace of the end user.
+	sent := upstreamApp.lastHeader(t).Get("Traceparent")
+	assert.Contains(t, sent, server.SpanContext().TraceID().String())
+}
+
+func TestTracing_APIRequestKeepsOneTrace(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	rec := serve(t, handler, "https://hub.keboola.local/_proxy/api/v1/health-check", http.Header{
+		"Traceparent": {"00-" + callerTrace + "-" + callerSpan + "-01"},
+	})
+	require.Less(t, rec.Code, http.StatusInternalServerError)
+
+	// The proxy server span and the span of the API server in it are the only spans of the request.
+	spans := serverSpans(recorder)
+	require.Len(t, spans, 2)
+	traceID := spans[0].SpanContext().TraceID()
+	assert.NotEqual(t, callerTrace, traceID.String())
+	for _, span := range spans {
+		assert.Equalf(t, traceID, span.SpanContext().TraceID(), "span %q is in another trace", span.Name())
+	}
+}
+
+func TestTracing_ProxiedServerErrorIsNotAnError(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	rec := serve(t, handler, "https://public-123.hub.keboola.local/fail", nil)
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+
+	servers := serverSpans(recorder)
+	require.Len(t, servers, 1)
+	assert.Equal(t, codes.Ok, servers[0].Status().Code)
+}

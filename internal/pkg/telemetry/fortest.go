@@ -129,16 +129,29 @@ func newAssertMeterConfig(opts []TestMeterOption) assertMetricConfig {
 
 func NewForTest(tb testing.TB) ForTest {
 	tb.Helper()
+	return newForTest(tb, nil)
+}
+
+// NewForTestWithTracerProvider is NewForTest, but the spans of the app go to the given provider.
+// The span methods of ForTest then see no spans, read them from the provider instead.
+func NewForTestWithTracerProvider(tb testing.TB, provider trace.TracerProvider) ForTest {
+	tb.Helper()
+	return newForTest(tb, provider)
+}
+
+func newForTest(tb testing.TB, provider trace.TracerProvider) ForTest {
+	tb.Helper()
 	idGenerator := &testIDGenerator{}
 	spanExporter := tracetest.NewInMemoryExporter()
 	metricExporter, err := export.New()
 	require.NoError(tb, err)
-	tp := &filterTraceProvider{
-		provider: tracesdk.NewTracerProvider(
+	if provider == nil {
+		provider = tracesdk.NewTracerProvider(
 			tracesdk.WithSyncer(spanExporter),
 			tracesdk.WithIDGenerator(idGenerator),
-		),
+		)
 	}
+	tp := &filterTraceProvider{provider: provider}
 	mp := metricsdk.NewMeterProvider(
 		metricsdk.WithReader(metricExporter),
 		metricsdk.WithView(prometheus.View()),
