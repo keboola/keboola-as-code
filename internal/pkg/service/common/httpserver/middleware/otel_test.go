@@ -160,8 +160,6 @@ func expectedSpans(tel telemetry.ForTest) tracetest.SpanStubs {
 				attribute.String("http.request_id", "<dynamic>"),
 				attribute.String("span.kind", "server"),
 				attribute.String("span.type", "web"),
-				attribute.String("http.query.foo", "bar"),
-				attribute.String("http.query.secret2", "****"),
 				attribute.String("http.header.x-storageapi-token", "****"),
 				attribute.String("resource.name", "/api/item/:id/:secret1 MyEndpoint"),
 				attribute.String("http.route", "/api/item/:id/:secret1"),
