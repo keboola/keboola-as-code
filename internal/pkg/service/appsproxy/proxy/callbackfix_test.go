@@ -44,6 +44,7 @@ func TestOAuthCallback_WithoutStateIsBadRequest(t *testing.T) {
 	} {
 		resp := env.get(oidcHost, path, nil, nil)
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, path)
+		assert.Contains(t, readBody(t, resp), `href="/">Open the app</a>`, path)
 	}
 }
 
@@ -55,10 +56,13 @@ func TestOAuthCallback_ProviderErrorWithoutStateReachesProxy(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 }
 
-func TestOAuthLogin_WebsocketHandshakeStartsLogin(t *testing.T) {
+func TestOAuthLogin_WebsocketHandshakeKeepsLoginState(t *testing.T) {
 	t.Parallel()
 	env := startRefreshEnv(t)
 
 	resp := env.send(env.clientWithoutCookies(), oidcOrigin+"/ws", "Sec-Fetch-Mode", "websocket")
-	assert.Equal(t, http.StatusFound, resp.StatusCode)
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	for _, c := range resp.Cookies() {
+		assert.NotContains(t, c.Name, "csrf", "a websocket handshake must not overwrite the login CSRF cookie")
+	}
 }

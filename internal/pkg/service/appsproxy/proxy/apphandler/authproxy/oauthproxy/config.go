@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	middlewareapi "github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/middleware"
@@ -17,7 +18,6 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/api"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/apptoken"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/auth/provider"
-	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/sessions"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/apphandler/authproxy/selector"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/apphandler/chain"
 	appupstream "github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/apphandler/upstream"
@@ -111,8 +111,9 @@ func proxyConfig(
 			return false
 		}
 
-		// Every login start overwrites the CSRF cookie that holds the PKCE verifier of the login in progress.
-		if req.Header.Get("Sec-Fetch-Mode") != "" && !sessions.StartsSession(req) {
+		// Every login start overwrites the CSRF cookie that holds the PKCE verifier of the login in progress,
+		// and only a page load can finish a login.
+		if mode := req.Header.Get("Sec-Fetch-Mode"); mode != "" && !strings.EqualFold(mode, "navigate") {
 			rw.WriteHeader(http.StatusUnauthorized)
 			return true
 		}
