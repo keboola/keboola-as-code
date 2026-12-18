@@ -172,7 +172,11 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 	mux.Handle("/", approuter.New(d))
 
 	// Wrap handler with middlewares
-	middlewareCfg := middleware.NewConfig(middleware.WithRedactedQueryParam("code", "state"))
+	middlewareCfg := middleware.NewConfig(middleware.WithRedactedQueryParam(
+		"access_token", "api_key", "apikey", "auth", "authorization", "client_secret", "code", "code_verifier",
+		"credential", "device_code", "id_token", "jwt", "otp", "passwd", "password", "pwd", "refresh_token",
+		"secret", "sessionid", "sid", "sig", "signature", "state", "token", "user_code",
+	))
 	return middleware.Wrap(
 		mux,
 		stripInternalHeaders(),
