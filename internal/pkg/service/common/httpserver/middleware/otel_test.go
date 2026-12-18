@@ -157,6 +157,7 @@ func expectedSpans(tel telemetry.ForTest) tracetest.SpanStubs {
 				attribute.String("user_agent.original", "my-user-agent"),
 				attribute.String("client.address", "192.0.2.1"),
 				attribute.String("url.path", "/api/item/123/my-secret-1"),
+				attribute.String("url.query", "foo=bar&secret2=****"),
 				attribute.String("network.protocol.version", "1.1"),
 				attribute.String("http.request_id", "<dynamic>"),
 				attribute.String("span.kind", "server"),
@@ -305,4 +306,39 @@ func TestOpenTelemetryMiddleware_RedactedRefererQuery(t *testing.T) {
 		}
 	}
 	assert.Equal(t, "https://app.example.com/_proxy/callback?foo=1&Code=****&%73tate=****#frag", actual)
+}
+
+func TestOpenTelemetryMiddleware_AllowedHeaders(t *testing.T) {
+	t.Parallel()
+
+	tel := telemetry.NewForTest(t)
+	cfg := middleware.NewConfig(middleware.WithAllowedHeaders("Content-Type", "Cache-Control"))
+
+	handler := middleware.Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("X-Session-Token", "response-secret")
+			w.WriteHeader(http.StatusOK)
+		}),
+		middleware.RequestInfo(),
+		middleware.Filter(cfg),
+		middleware.OpenTelemetry(tel.TracerProvider(), tel.MeterProvider(), cfg),
+	)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-Api-Key", "request-secret")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	actual := map[string]string{}
+	for _, span := range tel.Spans(t) {
+		for _, attr := range span.Attributes {
+			if strings.HasPrefix(string(attr.Key), "http.header.") || strings.HasPrefix(string(attr.Key), "http.response.header.") {
+				actual[string(attr.Key)] = attr.Value.AsString()
+			}
+		}
+	}
+	assert.Equal(t, map[string]string{
+		"http.header.content-type":           "text/plain",
+		"http.response.header.cache-control": "no-cache",
+	}, actual)
 }
