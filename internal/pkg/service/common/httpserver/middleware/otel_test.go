@@ -342,3 +342,29 @@ func TestOpenTelemetryMiddleware_AllowedHeaders(t *testing.T) {
 		"http.response.header.cache-control": "no-cache",
 	}, actual)
 }
+
+// Stream redacts no query param: the span keeps the query as sent, in one url.query attribute.
+func TestOpenTelemetryMiddleware_QueryWithoutRedactedParams(t *testing.T) {
+	t.Parallel()
+
+	tel := telemetry.NewForTest(t)
+	cfg := middleware.NewConfig(middleware.WithRedactedRouteParam("secret"), middleware.WithRedactedHeader("X-StorageAPI-Token"))
+
+	handler := middleware.Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
+		middleware.RequestInfo(),
+		middleware.Filter(cfg),
+		middleware.OpenTelemetry(tel.TracerProvider(), tel.MeterProvider(), cfg),
+	)
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?a=1&b=2", nil))
+
+	var values []string
+	for _, span := range tel.Spans(t) {
+		for _, attr := range span.Attributes {
+			if attr.Key == "url.query" {
+				values = append(values, attr.Value.AsString())
+			}
+		}
+	}
+	assert.Equal(t, []string{"a=1&b=2"}, values)
+}
