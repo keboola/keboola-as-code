@@ -32,17 +32,25 @@ func (s *span) End(errPtr *error, opts ...trace.SpanEndOption) {
 	if errPtr != nil {
 		err := *errPtr
 		if err != nil {
-			var opts []trace.EventOption
-			if v, ok := err.(stackTracer); ok { //nolint:errorlint
-				opts = append(opts, trace.WithAttributes(semconv.ExceptionStacktrace(formatStackTrace(v.StackTrace()))))
-			}
-			s.span.RecordError(err, opts...)
+			s.span.RecordError(err, errorEventOptions(err)...)
 			s.span.SetStatus(codes.Error, err.Error())
 		} else {
 			s.span.SetStatus(codes.Ok, "")
 		}
 	}
 	s.span.End(opts...)
+}
+
+func errorEventOptions(err error) []trace.EventOption {
+	v, ok := err.(stackTracer) //nolint:errorlint
+	if !ok {
+		return nil
+	}
+	stack := formatStackTrace(v.StackTrace())
+	if stack == "" {
+		return nil
+	}
+	return []trace.EventOption{trace.WithAttributes(semconv.ExceptionStacktrace(stack))}
 }
 
 func formatStackTrace(pcs []uintptr) string {
