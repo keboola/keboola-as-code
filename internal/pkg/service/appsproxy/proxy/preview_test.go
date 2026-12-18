@@ -78,7 +78,7 @@ func startPreviewEnv(t *testing.T, mutate ...envMutator) *previewEnv {
 	return startPreviewEnvWithTelemetry(t, nil, mutate...)
 }
 
-// startPreviewEnvWithTelemetry makes the spans of the app with the given telemetry, see newSpanRecorder.
+// startPreviewEnvWithTelemetry makes the spans of the app with the given telemetry, see teltest.NewRecorder.
 // The default are the spans of telemetry.ForTest, and the server spans are not among them.
 func startPreviewEnvWithTelemetry(t *testing.T, tel *kbotel.Telemetry, mutate ...envMutator) *previewEnv {
 	t.Helper()

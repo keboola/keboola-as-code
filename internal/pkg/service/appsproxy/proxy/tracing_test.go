@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	kbotel "github.com/keboola/go-opentelemetry"
+	"github.com/keboola/go-opentelemetry/teltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
@@ -77,11 +79,11 @@ func (a *upstreamApp) lastHeader(t *testing.T) http.Header {
 
 // newTracedProxy starts the proxy handler with the app "123" on the given upstream. The proxy makes its spans with
 // the global provider of the recorder, as it does with the provider of Init in production.
-func newTracedProxy(t *testing.T, upstream *url.URL) (http.Handler, *spanRecorder, proxyDependencies.Mocked) {
+func newTracedProxy(t *testing.T, upstream *url.URL) (http.Handler, *teltest.Recorder, proxyDependencies.Mocked) {
 	t.Helper()
 
 	// The recorder sets the global providers, so these tests must not run in parallel.
-	tel, recorder := newSpanRecorder(t)
+	tel, recorder := teltest.NewRecorder(t, kbotel.WithSpanProcessor(telemetry.NewContextAttributesProcessor()))
 
 	ctx := t.Context()
 	pm := osAssignedPorts{}
@@ -154,7 +156,7 @@ func spanStrings(span sdktrace.ReadOnlySpan) []string {
 	return out
 }
 
-func assertNoSecretInSpans(t *testing.T, recorder *spanRecorder, secrets ...string) {
+func assertNoSecretInSpans(t *testing.T, recorder *teltest.Recorder, secrets ...string) {
 	t.Helper()
 	require.NotEmpty(t, recorder.Spans())
 	for _, span := range recorder.Spans() {
@@ -167,7 +169,7 @@ func assertNoSecretInSpans(t *testing.T, recorder *spanRecorder, secrets ...stri
 }
 
 // clientSpans returns the CLIENT spans that call the upstream app.
-func clientSpans(recorder *spanRecorder, upstream *url.URL) []sdktrace.ReadOnlySpan {
+func clientSpans(recorder *teltest.Recorder, upstream *url.URL) []sdktrace.ReadOnlySpan {
 	var out []sdktrace.ReadOnlySpan
 	for _, span := range recorder.Spans() {
 		if span.SpanKind() != trace.SpanKindClient {
@@ -183,7 +185,7 @@ func clientSpans(recorder *spanRecorder, upstream *url.URL) []sdktrace.ReadOnlyS
 	return out
 }
 
-func serverSpans(recorder *spanRecorder) []sdktrace.ReadOnlySpan {
+func serverSpans(recorder *teltest.Recorder) []sdktrace.ReadOnlySpan {
 	var out []sdktrace.ReadOnlySpan
 	for _, span := range recorder.Spans() {
 		if span.SpanKind() == trace.SpanKindServer {
