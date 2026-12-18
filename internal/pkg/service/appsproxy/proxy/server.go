@@ -142,9 +142,9 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 		stripInternalHeaders(),
 		middleware.RequestInfo(),
 		middleware.Filter(middlewareCfg),
+		serverSpan(middlewareCfg),
 		appconfig.Middleware(d.AppConfigLoader(), d.AppStateWatcher(), d.Config().API.PublicURL.Host),
 		middleware.Logger(d.Logger(), middlewareCfg),
-		serverSpan(middlewareCfg),
 	)
 }
 
