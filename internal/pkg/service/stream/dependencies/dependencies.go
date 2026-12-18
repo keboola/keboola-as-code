@@ -41,6 +41,7 @@
 package dependencies
 
 import (
+	"net/http"
 	"net/url"
 	"time"
 
@@ -106,6 +107,10 @@ type APIScope interface {
 	// All sink/source endpoints that mutate a sink Storage token always keep the
 	// exchange (see ForceAuthBridgeExchange).
 	BearerProjectScope() bool
+	// ExchangerHTTPClient is the HTTP client for auth-bridge resolver calls in the
+	// programmatic-token exchange; nil in production (the SDK falls back to
+	// http.DefaultClient), set by tests via dependencies.WithMockedExchangerHTTPClient.
+	ExchangerHTTPClient() *http.Client
 }
 
 type PublicRequestScope interface {

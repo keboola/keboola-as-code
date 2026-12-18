@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -152,4 +153,68 @@ func TestExchangeProgrammaticToken_ProjectMismatchRejected(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "does not match the requested project ID")
 	assert.Equal(t, http.StatusForbidden, svcerrors.HTTPCodeFrom(err), "the project mismatch must surface as 403, not the default 500")
+}
+
+// newResolverDeps returns mocked dependencies whose Storage API host is a fake
+// Connection answering the auth-bridge resolver with the given status and body.
+func newResolverDeps(t *testing.T, status int, body string) (Mocked, string) {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+
+	saTokenPath := filesystem.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(saTokenPath, []byte("sa-jwt"), 0o600))
+
+	return NewMocked(t, t.Context(), WithMockedStorageAPIHost(server.URL)), saTokenPath
+}
+
+// The bridge's named refusal reaches the caller: the returned error carries the
+// resolver's 403 status and Connection's code and message. The end-to-end check
+// that the production "stream.api." error writer puts them into the HTTP
+// response lives in the stream API package (TestStreamEndpoint_BridgeRefusalReachesCaller).
+func TestExchangeProgrammaticToken_BridgeRefusal(t *testing.T) {
+	t.Parallel()
+
+	d, saTokenPath := newResolverDeps(t, http.StatusForbidden,
+		`{"error":"The identity acts through custom roles and has no Storage token to resolve for this service.","code":"manage.authBridge.roleTokenScopeRequired","status":"error"}`,
+	)
+
+	_, err := ExchangeProgrammaticToken(t.Context(), d, saTokenPath, "kbc_pat_secret", 123)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusForbidden, svcerrors.HTTPCodeFrom(err))
+	assert.Contains(t, err.Error(), "manage.authBridge.roleTokenScopeRequired")
+	assert.Contains(t, err.Error(), "acts through custom roles")
+	assert.NotContains(t, err.Error(), "kbc_pat_secret")
+}
+
+// A resolver 200 whose token detail marks the token as a custom-role token is
+// decoded by the SDK (isCustomRoleToken: true) and, because it is not a master
+// token, the project scope refuses it with masterTokenRequired.
+func TestExchangeProgrammaticToken_CustomRoleTokenRequiresMaster(t *testing.T) {
+	t.Parallel()
+
+	d, saTokenPath := newResolverDeps(t, http.StatusOK,
+		`{"storageToken":"legacy-token","projectId":123,"tokenDetail":{"id":"token-id","isMasterToken":false,"isCustomRoleToken":true,"owner":{"id":123,"name":"Project 123"}}}`,
+	)
+
+	// The SDK decodes the isCustomRoleToken flag from the resolver's token detail.
+	exchanger, err := keboola.NewStorageTokenExchanger(connectionURL(d.StorageAPIHost()), management.NewKeboolaServiceAccountAuth(saTokenPath))
+	require.NoError(t, err)
+	res, err := exchanger.Exchange(t.Context(), "kbc_pat_secret", 123)
+	require.NoError(t, err)
+	assert.True(t, res.Token.IsCustomRoleToken)
+	assert.False(t, res.Token.IsMaster)
+
+	// The same resolver answer through ExchangeProgrammaticToken keeps the
+	// master-token requirement: a custom-role token is not a master token.
+	_, err = ExchangeProgrammaticToken(t.Context(), d, saTokenPath, "kbc_pat_secret", 123)
+	var masterErr MasterTokenRequiredError
+	require.ErrorAs(t, err, &masterErr)
+	assert.Equal(t, http.StatusUnauthorized, svcerrors.HTTPCodeFrom(err))
+	assert.Equal(t, "masterTokenRequired", masterErr.ErrorName())
 }

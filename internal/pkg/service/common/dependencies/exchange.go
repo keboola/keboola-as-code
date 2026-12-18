@@ -53,9 +53,17 @@ func ExchangeProgrammaticToken(ctx context.Context, prjScp projectScopeDeps, saT
 	// ponytail: a fresh exchanger per request — NewKeboolaServiceAccountAuth reads
 	// the SA token file per call anyway, and exchange is not on the hot path.
 	// Cache it on the scope if it ever shows up in a profile.
+	cfg := newProjectConfig(opts)
+	var exchangerOpts []keboola.StorageTokenExchangerOption
+	if cfg.exchangerHTTPClient != nil {
+		// Pass the client through instead of relying on the SDK's http.DefaultClient
+		// fallback, so tests can set their own transport without swapping globals.
+		exchangerOpts = append(exchangerOpts, keboola.WithExchangerHTTPClient(cfg.exchangerHTTPClient))
+	}
 	exchanger, err := keboola.NewStorageTokenExchanger(
 		connectionURL(prjScp.StorageAPIHost()),
 		management.NewKeboolaServiceAccountAuth(saTokenPath),
+		exchangerOpts...,
 	)
 	if err != nil {
 		return nil, err

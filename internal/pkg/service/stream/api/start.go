@@ -28,10 +28,16 @@ const (
 )
 
 func Start(ctx context.Context, d dependencies.APIScope, cfg config.Config) error {
+	// Start HTTP server
+	return NewServer(ctx, d, cfg).Start(ctx)
+}
+
+// NewServer builds the stream API HTTP server (not started yet), so tests can
+// serve it via httptest and exercise the full middleware + Goa handler stack.
+func NewServer(ctx context.Context, d dependencies.APIScope, cfg config.Config) *httpserver.HTTPServer {
 	// Create service
 	svc := service.New(d, cfg)
 
-	// Start HTTP server
 	return httpserver.New(ctx, d, httpserver.Config{
 		ListenAddress:     cfg.API.Listen,
 		ErrorNamePrefix:   ErrorNamePrefix,
@@ -105,5 +111,5 @@ func Start(ctx context.Context, d dependencies.APIScope, cfg config.Config) erro
 				c.Logger.Debugf(ctx, "HTTP %q mounted on %s %s", m.Method, m.Verb, m.Pattern)
 			}
 		},
-	}).Start(ctx)
+	})
 }

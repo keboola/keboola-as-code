@@ -168,6 +168,9 @@ type MockControl interface {
 	MockedDNSPort() int
 	MockedRequest() *http.Request
 	MockedHTTPTransport() *httpmock.MockTransport
+	// ExchangerHTTPClient returns the HTTP client set via WithMockedExchangerHTTPClient
+	// for auth-bridge resolver calls, nil when none was set.
+	ExchangerHTTPClient() *http.Client
 	MockedProject(fs filesystem.Fs) *projectPkg.Project
 	MockedState() *state.State
 }
