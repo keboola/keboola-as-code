@@ -368,3 +368,17 @@ func TestTracing_LogsOfRequestHaveTraceIDs(t *testing.T) { //nolint:paralleltest
 	assert.Contains(t, logs, `"trace_id":"`+servers[0].SpanContext().TraceID().String()+`"`)
 	assert.Contains(t, logs, `"span_id":"`+servers[0].SpanContext().SpanID().String()+`"`)
 }
+
+func TestTracing_HealthCheckHasNoSpan(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+	before := len(recorder.Spans())
+
+	rec := serve(t, handler, "https://hub.keboola.local/health-check", http.Header{"Host": {"KubernetesLivenessProbe"}})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	assert.Empty(t, serverSpans(recorder))
+	assert.Len(t, recorder.Spans(), before)
+}
