@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -381,4 +382,30 @@ func TestTracing_HealthCheckHasNoSpan(t *testing.T) { //nolint:paralleltest // t
 
 	assert.Empty(t, serverSpans(recorder))
 	assert.Len(t, recorder.Spans(), before)
+}
+
+func TestTracing_ConfigLoadIsInTraceOfRequest(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	serve(t, handler, "https://public-123.hub.keboola.local/path", nil)
+
+	servers := serverSpans(recorder)
+	require.Len(t, servers, 1)
+	server := servers[0]
+	attrs := attribute.NewSet(server.Attributes()...)
+	appID, _ := attrs.Value("context.appId")
+	assert.Equal(t, "123", appID.AsString())
+
+	var loads []sdktrace.ReadOnlySpan
+	for _, span := range recorder.Spans() {
+		if strings.HasSuffix(span.Name(), "Loader.GetConfig") {
+			loads = append(loads, span)
+		}
+	}
+	require.Len(t, loads, 1)
+	assert.Equal(t, server.SpanContext().TraceID(), loads[0].SpanContext().TraceID())
+	assert.Equal(t, server.SpanContext().SpanID(), loads[0].Parent().SpanID())
 }
