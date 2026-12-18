@@ -14,6 +14,7 @@ type Config struct {
 	redactedRouteParams map[string]struct{}
 	redactedQueryParams map[string]struct{}
 	redactedHeaders     map[string]struct{}
+	allowedHeaders      map[string]struct{}
 }
 
 type Option func(config *Config)
@@ -72,6 +73,18 @@ func WithRedactedHeader(headers ...string) Option {
 	return func(c *Config) {
 		for _, p := range headers {
 			c.redactedHeaders[strings.ToLower(p)] = struct{}{}
+		}
+	}
+}
+
+// WithAllowedHeaders limits the headers recorded in the span to the listed ones. Without it, all headers are recorded.
+func WithAllowedHeaders(headers ...string) Option {
+	return func(c *Config) {
+		if c.allowedHeaders == nil {
+			c.allowedHeaders = make(map[string]struct{}, len(headers))
+		}
+		for _, h := range headers {
+			c.allowedHeaders[strings.ToLower(h)] = struct{}{}
 		}
 	}
 }
