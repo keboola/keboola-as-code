@@ -254,7 +254,7 @@ func (m *Manager) begin(rw http.ResponseWriter, req *http.Request, app api.AppCo
 		// A page load fires a burst of cookieless requests at once; only the
 		// last Set-Cookie survives, so letting each mint a session would
 		// report one visit as several.
-		if !startsSession(req) {
+		if !StartsSession(req) {
 			return nil
 		}
 
@@ -380,11 +380,11 @@ func (m *Manager) deadline(req *http.Request, state cookieState, now time.Time) 
 	return deadline
 }
 
-// startsSession reports whether a request without a cookie may mint one. Only
-// navigations and websocket handshakes may: a subresource arrives alongside the
-// document that triggered it, so letting it mint would turn one visit into
-// several.
-func startsSession(req *http.Request) bool {
+// StartsSession reports whether a request without a cookie may start a session
+// or a login. Only navigations and websocket handshakes may: a subresource
+// arrives alongside the document that triggered it, so letting it start one
+// would turn one visit into several.
+func StartsSession(req *http.Request) bool {
 	// Sec-Fetch-Mode distinguishes a navigation from a subresource fetch. It is
 	// set by every current browser and cannot be spoofed by page script.
 	if mode := req.Header.Get("Sec-Fetch-Mode"); mode != "" {

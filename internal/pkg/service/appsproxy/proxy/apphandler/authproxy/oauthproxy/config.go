@@ -17,6 +17,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/api"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/apptoken"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/auth/provider"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/dataapps/sessions"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/apphandler/authproxy/selector"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/apphandler/chain"
 	appupstream "github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/apphandler/upstream"
@@ -108,6 +109,12 @@ func proxyConfig(
 		// Bypass internal paths
 		if config.IsInternalPath(req.URL.Path) {
 			return false
+		}
+
+		// Every login start overwrites the CSRF cookie that holds the PKCE verifier of the login in progress.
+		if req.Header.Get("Sec-Fetch-Mode") != "" && !sessions.StartsSession(req) {
+			rw.WriteHeader(http.StatusUnauthorized)
+			return true
 		}
 
 		return selector.OnNeedsLogin(&app, pageWriter.WriteError)(rw, req)
