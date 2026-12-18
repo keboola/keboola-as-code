@@ -18,6 +18,7 @@ const (
 	SpanName           = "http.server.request"
 	RequestSpanCtxKey  = ctxKey("request-span")
 	attrRequestID      = "http.request_id"
+	attrURLQuery       = "url.query"
 	attrRequestHeader  = "http.header."
 	attrResponseHeader = "http.response.header."
 	// Extra attributes for DataDog.
@@ -92,6 +93,11 @@ func spanRequestAttrs(cfg *Config, req *http.Request) (out []attribute.KeyValue)
 		attribute.String(attrSpanKind, attrSpanKindValueServer),
 		attribute.String(attrSpanType, attrSpanTypeValueServer),
 	)
+
+	// Query, secret values are masked
+	if req.URL.RawQuery != "" {
+		out = append(out, attribute.String(attrURLQuery, redactQueryPairs(req.URL.RawQuery, cfg)))
+	}
 
 	// Headers
 	{
