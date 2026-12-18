@@ -39,7 +39,7 @@ func main() {
 
 func run(ctx context.Context, cfg config.Config, _ []string) error {
 	// Create logger
-	logger := log.NewServiceLogger(os.Stdout, cfg.DebugLog) // nolint:forbidigo
+	logger := log.NewServiceLogger(os.Stdout, cfg.DebugLog, log.WithTraceIDs()) // nolint:forbidigo
 
 	// Dump configuration, sensitive values are masked
 	dump, err := configmap.NewDumper().Dump(cfg).AsJSON(false)
@@ -69,7 +69,7 @@ func run(ctx context.Context, cfg config.Config, _ []string) error {
 	}
 
 	// Setup telemetry, the spans are flushed after the other shutdown callbacks
-	otelTel, err := kbotel.Init(ctx)
+	otelTel, err := kbotel.Init(ctx, kbotel.WithSpanProcessor(telemetry.NewContextAttributesProcessor()))
 	if err != nil {
 		return err
 	}

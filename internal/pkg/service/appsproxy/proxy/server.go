@@ -161,7 +161,7 @@ func spanHeaders() []string {
 // because end users send their own trace headers. A proxied request is always OK, regardless of the status code,
 // the error is on the side of the app. The probes of Kubernetes, the path /health-check, have no span.
 func serverSpan(cfg middleware.Config) middleware.Middleware {
-	inner := middleware.Merge(traceIDsInLogs(), middleware.OpenTelemetryAttributes(cfg), proxiedRequestOK())
+	inner := middleware.Merge(middleware.OpenTelemetryAttributes(cfg), proxiedRequestOK())
 	return func(next http.Handler) http.Handler {
 		return telhttp.Handler(inner(next), telhttp.WithPublicEndpoint(), telhttp.WithExcludedPaths("/health-check"))
 	}
