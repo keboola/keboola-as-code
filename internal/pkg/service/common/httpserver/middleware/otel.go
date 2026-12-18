@@ -28,9 +28,19 @@ const (
 	attrSpanTypeValueServer = "web"
 )
 
+// OpenTelemetry creates the server span of the request, and adds the request and response attributes to it.
 func OpenTelemetry(tp trace.TracerProvider, mp metric.MeterProvider, cfg Config) Middleware {
+	attributes := OpenTelemetryAttributes(cfg)
 	return func(next http.Handler) http.Handler {
-		h := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		return otelhttp.NewHandler(attributes(next), SpanName, otelOptions(cfg, tp, mp)...)
+	}
+}
+
+// OpenTelemetryAttributes adds the request and response attributes to the server span that is already in the context,
+// and makes it available via RequestSpan. The span is created by an outer handler.
+func OpenTelemetryAttributes(cfg Config) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if isTelemetryDisabled(req) {
 				next.ServeHTTP(w, req)
 				return
@@ -54,7 +64,6 @@ func OpenTelemetry(tp trace.TracerProvider, mp metric.MeterProvider, cfg Config)
 			// Set addition response attributes
 			span.SetAttributes(spanResponseAttrs(&cfg, w.Header())...)
 		})
-		return otelhttp.NewHandler(h, SpanName, otelOptions(cfg, tp, mp)...)
 	}
 }
 
@@ -108,6 +117,9 @@ func spanRequestAttrs(cfg *Config, req *http.Request) (out []attribute.KeyValue)
 				// Skip, it is already present from otelhttp
 				continue
 			}
+			if !headerAllowed(cfg, key) {
+				continue
+			}
 			attrs = append(attrs, attribute.String(attrRequestHeader+key, headerValue(cfg, key, values)))
 		}
 		sort.SliceStable(attrs, func(i, j int) bool {
@@ -125,6 +137,9 @@ func spanResponseAttrs(cfg *Config, header http.Header) (out []attribute.KeyValu
 		attrs := make([]attribute.KeyValue, 0, len(header))
 		for key, values := range header {
 			key = strings.ToLower(key)
+			if !headerAllowed(cfg, key) {
+				continue
+			}
 			attrs = append(attrs, attribute.String(attrResponseHeader+key, headerValue(cfg, key, values)))
 		}
 		sort.SliceStable(attrs, func(i, j int) bool {
@@ -133,6 +148,15 @@ func spanResponseAttrs(cfg *Config, header http.Header) (out []attribute.KeyValu
 		out = append(out, attrs...)
 	}
 	return out
+}
+
+// headerAllowed returns true if the header can be recorded in the span, see WithAllowedHeaders.
+func headerAllowed(cfg *Config, key string) bool {
+	if cfg.allowedHeaders == nil {
+		return true
+	}
+	_, found := cfg.allowedHeaders[key]
+	return found
 }
 
 func headerValue(cfg *Config, key string, values []string) string {

@@ -3,6 +3,9 @@ package log
 import (
 	"strings"
 	"testing"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestServiceLogger_VerboseFalse(t *testing.T) {
@@ -67,4 +70,38 @@ func TestServiceLogger_VerboseTrue(t *testing.T) {
 {"level":"error","message":"Error msg","component":"component1.component2"}
 `
 	AssertJSONMessages(t, expected, out.String())
+}
+
+func TestServiceLogger_WithTraceIDs(t *testing.T) {
+	t.Parallel()
+
+	spanCtx := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    trace.TraceID{1},
+		SpanID:     trace.SpanID{2},
+		TraceFlags: trace.FlagsSampled,
+	})
+	ctx := trace.ContextWithSpanContext(t.Context(), spanCtx)
+
+	var out strings.Builder
+	logger := NewServiceLogger(&out, false, WithTraceIDs()).WithComponent("component1").With(attribute.String("foo", "bar"))
+	logger.Info(ctx, "With span")
+	logger.Info(t.Context(), "Without span")
+
+	expected := `
+{"level":"info","message":"With span","foo":"bar","component":"component1","trace_id":"01000000000000000000000000000000","span_id":"0200000000000000"}
+{"level":"info","message":"Without span","foo":"bar","component":"component1"}
+`
+	AssertJSONMessages(t, expected, out.String())
+}
+
+func TestServiceLogger_WithoutTraceIDs(t *testing.T) {
+	t.Parallel()
+
+	spanCtx := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}})
+	ctx := trace.ContextWithSpanContext(t.Context(), spanCtx)
+
+	var out strings.Builder
+	NewServiceLogger(&out, false).Info(ctx, "With span")
+
+	AssertJSONMessages(t, `{"level":"info","message":"With span"}`, out.String())
 }

@@ -37,15 +37,15 @@ func (v *oneLevelEnabler) Enabled(level zapcore.Level) bool {
 
 // NewDebugLogger returns logs as string by String() method.
 // See also other methods of the ioutil.Writer.
-func NewDebugLogger() DebugLogger {
-	return NewDebugLoggerWithMinLevel(DebugLevel)
+func NewDebugLogger(opts ...Option) DebugLogger {
+	return NewDebugLoggerWithMinLevel(DebugLevel, opts...)
 }
 
 func NewDebugLoggerWithoutDebugLevel() DebugLogger {
 	return NewDebugLoggerWithMinLevel(InfoLevel)
 }
 
-func NewDebugLoggerWithMinLevel(minLevel zapcore.Level) DebugLogger {
+func NewDebugLoggerWithMinLevel(minLevel zapcore.Level, opts ...Option) DebugLogger {
 	l := &debugLogger{
 		all:         ioutil.NewAtomicWriter(),
 		debug:       ioutil.NewAtomicWriter(),
@@ -78,6 +78,9 @@ func NewDebugLoggerWithMinLevel(minLevel zapcore.Level) DebugLogger {
 
 	core := zapcore.NewTee(cores...)
 	l.zapLogger = newLoggerFromZapCore(core)
+	for _, opt := range opts {
+		opt(l.zapLogger)
+	}
 	return l
 }
 

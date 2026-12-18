@@ -8,17 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
 )
-
-type testDeps struct {
-	telemetry telemetry.Telemetry
-}
-
-func (d testDeps) Telemetry() telemetry.Telemetry {
-	return d.telemetry
-}
 
 func TestTransport_ResponseHeaderTimeout(t *testing.T) {
 	t.Parallel()
@@ -44,7 +34,7 @@ func TestTransport_ResponseHeaderTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			rt, err := New(testDeps{telemetry: telemetry.NewNop()}, tc.timeout)
+			rt, err := New(tc.timeout)
 			require.NoError(t, err)
 
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.URL, nil)

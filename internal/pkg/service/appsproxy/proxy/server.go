@@ -6,8 +6,10 @@ import (
 	"strings"
 	"time"
 
+	telhttp "github.com/keboola/go-opentelemetry/telhttp"
 	oautproxylogger "github.com/oauth2-proxy/oauth2-proxy/v7/pkg/logger"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
@@ -33,51 +35,6 @@ const (
 	ErrorNamePrefix   = "apps-proxy."
 	ExceptionIDPrefix = "keboola-apps-proxy-"
 )
-
-// tracerProviderWrapper wraps the TraceProvider to manipulate with all spans within tracing.
-type tracerProviderWrapper struct {
-	trace.TracerProvider
-}
-
-// tracerWrapper wraps the Tracer to manipulate with spans within tracing.
-type tracerWrapper struct {
-	trace.Tracer
-}
-
-// spanWrapper wraps the Span that is received through Tracer.
-type spanWrapper struct {
-	trace.Span
-	req *http.Request
-}
-
-func newTracerProviderWrapper(tp trace.TracerProvider) trace.TracerProvider {
-	return &tracerProviderWrapper{TracerProvider: tp}
-}
-
-func (tpw *tracerProviderWrapper) Tracer(name string, options ...trace.TracerOption) trace.Tracer {
-	return &tracerWrapper{Tracer: tpw.TracerProvider.Tracer(name, options...)}
-}
-
-func (t *tracerWrapper) Start(ctx context.Context, spanName string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
-	req, ok := middleware.RequestValue(ctx)
-	if !ok {
-		panic("context does not have http request set")
-	}
-
-	ctx, span := t.Tracer.Start(ctx, spanName, opts...)
-	span = &spanWrapper{Span: span, req: req}
-	ctx = trace.ContextWithSpan(ctx, span)
-	return ctx, span
-}
-
-func (w *spanWrapper) End(options ...trace.SpanEndOption) {
-	if !config.IsInternalPath(w.req.URL.Path) {
-		// Proxied requests of Data App are always OK, regardless of the status code
-		w.SetStatus(codes.Ok, "proxied request")
-	}
-
-	w.Span.End(options...)
-}
 
 func StartServer(ctx context.Context, d dependencies.ServiceScope) error {
 	logger := d.Logger()
@@ -144,6 +101,9 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 		MiddlewareOptions: []middleware.Option{
 			middleware.WithRedactedHeader("X-StorageAPI-Token"),
 			middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...),
+			middleware.WithAllowedHeaders(spanHeaders()...),
+			// The trace of the request is continued from the outer server span, see serverSpan.
+			middleware.WithPropagators(propagation.NewCompositeTextMapPropagator()),
 		},
 		Mount: func(c httpserver.Components) {
 			// Create public request deps for each request
@@ -173,21 +133,49 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 	mux.Handle("/", approuter.New(d))
 
 	// Wrap handler with middlewares
-	middlewareCfg := middleware.NewConfig(middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...))
+	middlewareCfg := middleware.NewConfig(
+		middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...),
+		middleware.WithAllowedHeaders(spanHeaders()...),
+	)
 	return middleware.Wrap(
 		mux,
 		stripInternalHeaders(),
-		// Mandatory middleware when used in combination with newTracerProviderWrapper
 		middleware.RequestInfo(),
 		middleware.Filter(middlewareCfg),
+		serverSpan(middlewareCfg),
 		appconfig.Middleware(d.AppConfigLoader(), d.AppStateWatcher(), d.Config().API.PublicURL.Host),
 		middleware.Logger(d.Logger(), middlewareCfg),
-		middleware.OpenTelemetry(
-			newTracerProviderWrapper(d.Telemetry().TracerProvider()),
-			d.Telemetry().MeterProvider(),
-			middlewareCfg,
-		),
 	)
+}
+
+// spanHeaders returns the only headers recorded in the span of a request. The proxy gets the headers of end users and of
+// the apps, and their names and values are not known.
+func spanHeaders() []string {
+	return []string{
+		"Accept", "Accept-Encoding", "Accept-Language", "Cache-Control", "Connection", "Content-Encoding", "Content-Length",
+		"Content-Type", "Host", "Location", "Origin", "Upgrade", config.RequestIDHeader,
+	}
+}
+
+// serverSpan creates the server span of the request. The span is a new root, with a link to the trace of the caller,
+// because end users send their own trace headers. A proxied request is always OK, regardless of the status code,
+// the error is on the side of the app. The probes of Kubernetes, the path /health-check, have no span.
+func serverSpan(cfg middleware.Config) middleware.Middleware {
+	inner := middleware.Merge(middleware.OpenTelemetryAttributes(cfg), proxiedRequestOK())
+	return func(next http.Handler) http.Handler {
+		return telhttp.Handler(inner(next), telhttp.WithPublicEndpoint(), telhttp.WithExcludedPaths("/health-check"))
+	}
+}
+
+func proxiedRequestOK() middleware.Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req)
+			if !config.IsInternalPath(req.URL.Path) {
+				trace.SpanFromContext(req.Context()).SetStatus(codes.Ok, "proxied request")
+			}
+		})
+	}
 }
 
 // stripInternalHeaders deletes inbound X-Kbc-* headers: apps-proxy sets them itself, a client copy must never pass.
