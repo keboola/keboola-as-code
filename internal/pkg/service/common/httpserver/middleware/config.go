@@ -79,7 +79,7 @@ func WithRedactedHeader(headers ...string) Option {
 func NewConfig(opts ...Option) Config {
 	cfg := Config{
 		redactedRouteParams: make(map[string]struct{}),
-		redactedQueryParams: defaultRedactedQueryParams(),
+		redactedQueryParams: make(map[string]struct{}),
 		redactedHeaders: map[string]struct{}{
 			"authorization":       {},
 			"www-authenticate":    {},
@@ -95,16 +95,11 @@ func NewConfig(opts ...Option) Config {
 	return cfg
 }
 
-// defaultRedactedQueryParams returns query parameters that never appear in traces and access logs.
-func defaultRedactedQueryParams() map[string]struct{} {
-	keys := []string{
+// SecretQueryParams returns the names of query parameters with secret values, for WithRedactedQueryParam.
+func SecretQueryParams() []string {
+	return []string{
 		"access_token", "api_key", "apikey", "auth", "authorization", "client_secret", "code", "code_verifier",
 		"credential", "device_code", "id_token", "jwt", "otp", "passwd", "password", "pwd", "refresh_token",
 		"secret", "sessionid", "sid", "sig", "signature", "state", "token", "user_code",
 	}
-	out := make(map[string]struct{}, len(keys))
-	for _, k := range keys {
-		out[k] = struct{}{}
-	}
-	return out
 }

@@ -37,6 +37,7 @@ func TestOpenTelemetryMiddleware(t *testing.T) {
 	mux.UseHandler(middleware.OpenTelemetryExtractRoute())
 	cfg := middleware.NewConfig(
 		middleware.WithRedactedRouteParam("secret1"),
+		middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...),
 		middleware.WithRedactedQueryParam("secret2"),
 		middleware.WithRedactedHeader("X-StorageAPI-Token"),
 		middleware.WithFilter(func(req *http.Request) bool {
@@ -240,7 +241,8 @@ func TestOpenTelemetryMiddleware_RedactedLocationQuery(t *testing.T) {
 			expected:  "****",
 		},
 		{
-			name:      "default redacted query params",
+			name:      "secret query params",
+			options:   []middleware.Option{middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...)},
 			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc&token=t"},
 			expected:  "https://idp.example.com/authorize?foo=1&state=****&token=****",
 		},
