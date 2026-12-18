@@ -43,7 +43,7 @@ func TestLoggerMiddleware(t *testing.T) {
 		middleware.WithFilterAccessLog(func(req *http.Request) bool { return req.URL.Path != "/api/ignored-2" }),
 	)
 	logger := log.NewDebugLogger()
-	handler = middleware.Wrap(handler, middleware.RequestInfo(), middleware.Filter(cfg), middleware.Logger(logger))
+	handler = middleware.Wrap(handler, middleware.RequestInfo(), middleware.Filter(cfg), middleware.Logger(logger, cfg))
 
 	// Send logged request
 	rec := httptest.NewRecorder()
@@ -71,4 +71,49 @@ func TestLoggerMiddleware(t *testing.T) {
 	// Assert
 	expected := `{"level":"info","message":"req 200 /api/action","component":"http","http.status":200,"http.bytes":2,"http.time":"%s","http.client.ip":"192.0.2.1","http.client.agent":"my-user-agent","http.request_id":"%s"}`
 	logger.AssertJSONMessages(t, expected)
+}
+
+func TestLoggerMiddleware_RedactedQueryParams(t *testing.T) {
+	t.Parallel()
+
+	cfg := middleware.NewConfig(middleware.WithRedactedQueryParam("code", "State"))
+	logger := log.NewDebugLogger()
+	handler := middleware.Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusOK) }),
+		middleware.RequestInfo(),
+		middleware.Filter(cfg),
+		middleware.Logger(logger, cfg),
+	)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/cb?foo=bar&CODE=my-code&code=second&%63ode=encoded&St%61te=secret&state=my-state&empty=&flag", nil)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	logs := logger.AllMessages()
+	assert.NotContains(t, logs, "my-code")
+	assert.NotContains(t, logs, "my-state")
+	assert.NotContains(t, logs, "second")
+	assert.NotContains(t, logs, "encoded")
+	assert.NotContains(t, logs, "secret")
+	assert.Contains(t, logs, "/cb?foo=bar&CODE=****&code=****&%63ode=****&St%61te=****&state=****&empty=&flag")
+}
+
+func TestLoggerMiddleware_RedactedQueryParamsAfterHash(t *testing.T) {
+	t.Parallel()
+
+	cfg := middleware.NewConfig(middleware.WithRedactedQueryParam("code"))
+	logger := log.NewDebugLogger()
+	handler := middleware.Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusOK) }),
+		middleware.RequestInfo(),
+		middleware.Filter(cfg),
+		middleware.Logger(logger, cfg),
+	)
+
+	// A request line is not split into URL and fragment: everything after "?" is the query.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/cb?foo=1#x&code=my-code", nil)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	logs := logger.AllMessages()
+	assert.NotContains(t, logs, "my-code")
+	assert.Contains(t, logs, "foo=1#x&code=****")
 }

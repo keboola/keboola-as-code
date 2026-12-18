@@ -57,7 +57,7 @@ func New(ctx context.Context, d dependencies, cfg Config) *HTTPServer {
 	// Add service-specific middlewares before Logger so they can enrich context for logging.
 	middlewares = append(middlewares, cfg.BeforeLoggerMiddlewares...)
 	middlewares = append(middlewares,
-		middleware.Logger(server.logger),
+		middleware.Logger(server.logger, middlewareCfg),
 		middleware.OpenTelemetry(tel.TracerProvider(), tel.MeterProvider(), middlewareCfg),
 	)
 

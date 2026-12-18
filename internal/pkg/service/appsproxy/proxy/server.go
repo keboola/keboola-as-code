@@ -180,7 +180,7 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 		middleware.RequestInfo(),
 		middleware.Filter(middlewareCfg),
 		appconfig.Middleware(d.AppConfigLoader(), d.AppStateWatcher(), d.Config().API.PublicURL.Host),
-		middleware.Logger(d.Logger()),
+		middleware.Logger(d.Logger(), middlewareCfg),
 		middleware.OpenTelemetry(
 			newTracerProviderWrapper(d.Telemetry().TracerProvider()),
 			d.Telemetry().MeterProvider(),

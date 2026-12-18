@@ -167,7 +167,16 @@ func redactURLQuery(rawURL string, cfg *Config) string {
 		return rawURL
 	}
 	query, fragment, hasFragment := strings.Cut(rest, "#")
-	pairs := strings.Split(query, "&")
+	out := base + "?" + redactQueryPairs(query, cfg)
+	if hasFragment {
+		out += "#" + fragment
+	}
+	return out
+}
+
+// redactQueryPairs masks the values of the redacted parameters in a raw query string.
+func redactQueryPairs(rawQuery string, cfg *Config) string {
+	pairs := strings.Split(rawQuery, "&")
 	for i, pair := range pairs {
 		rawKey, _, hasValue := strings.Cut(pair, "=")
 		if !hasValue {
@@ -181,9 +190,5 @@ func redactURLQuery(rawURL string, cfg *Config) string {
 			pairs[i] = rawKey + "=" + maskedValue
 		}
 	}
-	out := base + "?" + strings.Join(pairs, "&")
-	if hasFragment {
-		out += "#" + fragment
-	}
-	return out
+	return strings.Join(pairs, "&")
 }
