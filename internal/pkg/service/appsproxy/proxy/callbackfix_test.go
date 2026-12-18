@@ -34,6 +34,27 @@ func TestOAuthLogin_SubresourceRequestKeepsLoginState(t *testing.T) {
 	assert.Equal(t, http.StatusFound, resp.StatusCode)
 }
 
+func TestOAuthCallback_WithoutStateIsBadRequest(t *testing.T) {
+	t.Parallel()
+	env := startRefreshEnv(t)
+
+	for _, path := range []string{
+		"/_proxy/callback?continue_auth=true",
+		"/_proxy/callback?code=abc&continue_auth=true",
+	} {
+		resp := env.get(oidcHost, path, nil, nil)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, path)
+	}
+}
+
+func TestOAuthCallback_ProviderErrorWithoutStateReachesProxy(t *testing.T) {
+	t.Parallel()
+	env := startRefreshEnv(t)
+
+	resp := env.get(oidcHost, "/_proxy/callback?error=access_denied&continue_auth=true", nil, nil)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+}
+
 func TestOAuthLogin_WebsocketHandshakeStartsLogin(t *testing.T) {
 	t.Parallel()
 	env := startRefreshEnv(t)
