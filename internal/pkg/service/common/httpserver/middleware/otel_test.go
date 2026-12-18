@@ -37,6 +37,7 @@ func TestOpenTelemetryMiddleware(t *testing.T) {
 	mux.UseHandler(middleware.OpenTelemetryExtractRoute())
 	cfg := middleware.NewConfig(
 		middleware.WithRedactedRouteParam("secret1"),
+		middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...),
 		middleware.WithRedactedQueryParam("secret2"),
 		middleware.WithRedactedHeader("X-StorageAPI-Token"),
 		middleware.WithFilter(func(req *http.Request) bool {
@@ -93,7 +94,7 @@ func TestOpenTelemetryMiddleware(t *testing.T) {
 	// Create request
 	rec := httptest.NewRecorder()
 	body := io.NopCloser(strings.NewReader("some body"))
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/item/123/my-secret-1?foo=bar&secret2=my-secret-2", body)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/item/123/my-secret-1?foo=bar&secret2=my-secret-2&token=my-token", body)
 	req.Header.Set("User-Agent", "my-user-agent")
 	req.Header.Set("X-StorageAPI-Token", "my-token")
 
@@ -160,8 +161,7 @@ func expectedSpans(tel telemetry.ForTest) tracetest.SpanStubs {
 				attribute.String("http.request_id", "<dynamic>"),
 				attribute.String("span.kind", "server"),
 				attribute.String("span.type", "web"),
-				attribute.String("http.query.foo", "bar"),
-				attribute.String("http.query.secret2", "****"),
+				attribute.String("url.query", "foo=bar&secret2=****&token=****"),
 				attribute.String("http.header.x-storageapi-token", "****"),
 				attribute.String("resource.name", "/api/item/:id/:secret1 MyEndpoint"),
 				attribute.String("http.route", "/api/item/:id/:secret1"),
@@ -241,9 +241,10 @@ func TestOpenTelemetryMiddleware_RedactedLocationQuery(t *testing.T) {
 			expected:  "****",
 		},
 		{
-			name:      "no redacted query params",
-			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc"},
-			expected:  "https://idp.example.com/authorize?foo=1&state=abc",
+			name:      "secret query params",
+			options:   []middleware.Option{middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...)},
+			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc&token=t"},
+			expected:  "https://idp.example.com/authorize?foo=1&state=****&token=****",
 		},
 	}
 

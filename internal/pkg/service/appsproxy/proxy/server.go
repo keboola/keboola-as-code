@@ -143,6 +143,7 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 		ExceptionIDPrefix: ExceptionIDPrefix,
 		MiddlewareOptions: []middleware.Option{
 			middleware.WithRedactedHeader("X-StorageAPI-Token"),
+			middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...),
 		},
 		Mount: func(c httpserver.Components) {
 			// Create public request deps for each request
@@ -172,7 +173,7 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 	mux.Handle("/", approuter.New(d))
 
 	// Wrap handler with middlewares
-	middlewareCfg := middleware.NewConfig(middleware.WithRedactedQueryParam("code", "state"))
+	middlewareCfg := middleware.NewConfig(middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...))
 	return middleware.Wrap(
 		mux,
 		stripInternalHeaders(),

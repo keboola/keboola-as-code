@@ -94,3 +94,12 @@ func NewConfig(opts ...Option) Config {
 	}
 	return cfg
 }
+
+// SecretQueryParams returns the names of query parameters with secret values, for WithRedactedQueryParam.
+func SecretQueryParams() []string {
+	return []string{
+		"access_token", "api_key", "apikey", "auth", "authorization", "client_secret", "code", "code_verifier",
+		"credential", "device_code", "id_token", "jwt", "otp", "passwd", "password", "pwd", "refresh_token",
+		"secret", "sessionid", "sid", "sig", "signature", "state", "token", "user_code",
+	}
+}
