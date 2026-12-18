@@ -279,6 +279,21 @@ func TestTracing_SecretHeadersAreNotOnSpansOfAPIRequest(t *testing.T) { //nolint
 	assertNoSecretInSpans(t, recorder, secretBearer, secretAPIKey)
 }
 
+func TestTracing_ClientSpanHasAttributesOfApp(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	serve(t, handler, "https://public-123.hub.keboola.local/path", nil)
+
+	clients := clientSpans(recorder, upstream)
+	require.Len(t, clients, 1)
+	attrs := attribute.NewSet(clients[0].Attributes()...)
+	appID, _ := attrs.Value("proxy.app.id")
+	assert.Equal(t, "123", appID.AsString())
+}
+
 func TestTracing_IncomingTraceparentIsLinkedNotContinued(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
 	upstreamApp := startUpstreamApp(t)
 	upstream, err := url.Parse(upstreamApp.URL)
@@ -335,4 +350,21 @@ func TestTracing_ProxiedServerErrorIsNotAnError(t *testing.T) { //nolint:paralle
 	servers := serverSpans(recorder)
 	require.Len(t, servers, 1)
 	assert.Equal(t, codes.Ok, servers[0].Status().Code)
+}
+
+func TestTracing_LogsOfRequestHaveTraceIDs(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, mocked := newTracedProxy(t, upstream)
+
+	// The request fails in the handler, with a log message.
+	rec := serve(t, handler, "https://public-123.foo.bar.local/path", nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	servers := serverSpans(recorder)
+	require.Len(t, servers, 1)
+	logs := mocked.DebugLogger().AllMessages()
+	assert.Contains(t, logs, `"trace_id":"`+servers[0].SpanContext().TraceID().String()+`"`)
+	assert.Contains(t, logs, `"span_id":"`+servers[0].SpanContext().SpanID().String()+`"`)
 }

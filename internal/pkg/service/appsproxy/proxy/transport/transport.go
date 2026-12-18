@@ -48,5 +48,5 @@ func New(responseHeaderTimeout time.Duration) (http.RoundTripper, error) {
 	}
 
 	// Wrap the transport with telemetry
-	return telhttp.Transport(httpTransport), nil
+	return telhttp.Transport(spanAttributes{base: httpTransport}), nil
 }
