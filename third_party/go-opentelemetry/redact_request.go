@@ -56,9 +56,18 @@ func redactTextValue(kv attribute.KeyValue) attribute.KeyValue {
 	return kv
 }
 
+// maxNestedURLDepth is how many levels of relative URLs inside values are looked into. Every level costs one more pass
+// over the URL, and without a limit the cost of a long URL grows with the square of its length or more.
+const maxNestedURLDepth = 3
+
 // redactRequestURL removes the user info of a URL, and the value of every secret query key. A URL in a value stays as
-// scheme, host and port.
+// scheme, host and port, and a relative URL in a value loses the values of its own secret query keys, down to
+// maxNestedURLDepth levels. A value is decoded once, so a relative URL that is encoded twice is not looked into.
 func redactRequestURL(url string) string {
+	return redactNestedRequestURL(url, maxNestedURLDepth)
+}
+
+func redactNestedRequestURL(url string, depth int) string {
 	url = userInfo.ReplaceAllString(url, "$1")
 
 	return queryPair.ReplaceAllStringFunc(url, func(match string) string {
@@ -68,10 +77,20 @@ func redactRequestURL(url string) string {
 			value = redactedValue
 		} else if decoded := rawURLDecode(value); strings.Contains(decoded, "://") {
 			value = redactInText(decoded)
+		} else if depth > 0 && strings.ContainsAny(decoded, "?#&") {
+			if nested := redactNestedRequestURL(decoded, depth-1); nested != decoded {
+				value = nested
+			}
 		}
 
 		return groups[1] + key + "=" + value
 	})
+}
+
+// RedactQuery masks the values of the secret keys of a URL query string, with the rule that the package applies to the
+// `url.query` attribute of SERVER, INTERNAL and CONSUMER spans. Use it to write a masked `url.query` yourself.
+func RedactQuery(query string) string {
+	return redactQuery(query)
 }
 
 func redactQuery(query string) string {
@@ -91,7 +110,8 @@ func isSecretKey(key string) bool {
 	}
 
 	for _, fragment := range []string{
-		"passw", "secret", "token", "authorization", "signature", "verifier", "credential", "apikey",
+		"passw", "secret", "token", "authorization", "signature", "verifier", "credential", "apikey", "assertion",
+		"samlresponse",
 	} {
 		if strings.Contains(key, fragment) {
 			return true
@@ -105,7 +125,7 @@ func isSecretSegment(segment string) bool {
 	switch segment {
 	case "":
 		return false
-	case "auth", "code", "devicecode", "jwt", "otp", "pass", "pwd", "sig", "state", "usercode", "sid":
+	case "auth", "authcode", "code", "devicecode", "jwt", "otp", "pass", "pwd", "sig", "state", "ticket", "usercode", "sid":
 		return true
 	}
 

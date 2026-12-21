@@ -2,7 +2,9 @@ package telemetry
 
 import (
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -112,11 +114,85 @@ func TestRedactRequestURL(t *testing.T) {
 			"/cb?next=a%zz%3A%2F%2Fu%3AS%40h.test%2Fx",
 			"/cb?next=a%zz://h.test",
 		},
+		{
+			"a relative URL in a value, encoded",
+			"/sign_in?rd=%2Fapp%3Ftoken%3DSECRET&a=1",
+			"/sign_in?rd=/app?token=[redacted]&a=1",
+		},
+		{"a relative URL in a value, raw question mark", "/cb?next=/x?token=SECRET", "/cb?next=/x?token=[redacted]"},
+		{
+			"a relative URL in a value, encoded fragment",
+			"/cb?rd=%2Fapp%23access_token%3DSECRET",
+			"/cb?rd=/app#access_token=[redacted]",
+		},
+		{"a relative URL in a value, key of the list", "/cb?rd=%2Fapp%3Fcode%3DSECRET", "/cb?rd=/app?code=[redacted]"},
+		{
+			"a relative URL in a value, only the secret pair changes",
+			"/cb?rd=%2Fapp%3Fpage%3D2%26token%3DSECRET&a=1",
+			"/cb?rd=/app?page=2&token=[redacted]&a=1",
+		},
+		{
+			"a relative URL in a value without a secret stays as it is",
+			"/cb?rd=%2Fapp%3Fpage%3D2&a=1",
+			"/cb?rd=%2Fapp%3Fpage%3D2&a=1",
+		},
+		{"a question mark in a value stays as it is", "/cb?q=what%3F&a=1", "/cb?q=what%3F&a=1"},
+		// A value is decoded once, so a double encoded relative URL is not looked into.
+		{
+			"a double encoded relative URL in a value stays as it is",
+			"/cb?rd=%252Fapp%253Ftoken%253DSECRET",
+			"/cb?rd=%252Fapp%253Ftoken%253DSECRET",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, redactRequestURL(tt.url))
+		})
+	}
+}
+
+// A relative URL in a value is looked into three levels deep, so the cost of a URL grows with its length, not with the
+// square or the cube of it.
+func TestRedactRequestURL_LooksIntoANestedValueThreeLevelsDeep(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ name, url, want string }{
+		{
+			"three levels of keys before the secret key",
+			"/cb?a=/x?b=/y?c=/z?token=SECRET",
+			"/cb?a=/x?b=/y?c=/z?token=[redacted]",
+		},
+		{
+			"four levels of keys before the secret key stay as they are",
+			"/cb?a=/w?b=/x?c=/y?d=/z?token=SECRET",
+			"/cb?a=/w?b=/x?c=/y?d=/z?token=SECRET",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, redactRequestURL(tt.url))
+		})
+	}
+}
+
+// The bound is loose on purpose: a URL of 32 KB with a nested pair in every value took from two to thirty seconds when
+// the nesting had no limit, and it takes a few milliseconds with the limit.
+func TestRedactRequestURL_DeepNestingIsCheap(t *testing.T) {
+	t.Parallel()
+
+	for name, url := range map[string]string{
+		"raw":     "/cb" + strings.Repeat("?a=", 32<<10/len("?a=")),
+		"encoded": "/cb?r=" + strings.Repeat("%3Fa%3D", 32<<10/len("%3Fa%3D")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			start := time.Now()
+			redactRequestURL(url)
+
+			assert.Less(t, time.Since(start), time.Second)
 		})
 	}
 }
@@ -130,7 +206,8 @@ func TestRedactQuery_HidesTheValueOfASecretKey(t *testing.T) {
 		"code_verifier", "state", "key", "apikey", "api_key", "api-key", "x-api-key", "otp", "jwt", "auth",
 		"Authorization", "userCode", "device_code", "filter%5Btoken%5D", "%74oken", "access_key", "accessKey",
 		"private-key", "encryption_key", "AWSAccessKeyId", "session", "sessionid", "session_id", "sid",
-		"PHPSESSID", "filter[session]",
+		"PHPSESSID", "filter[session]", "authcode", "auth_code", "assertion", "client_assertion", "samlresponse",
+		"SAMLResponse", "ticket",
 	} {
 		assert.Equal(t, key+"=[redacted]", redactQuery(key+"=SECRET"), key)
 	}
@@ -139,11 +216,11 @@ func TestRedactQuery_HidesTheValueOfASecretKey(t *testing.T) {
 func TestRedactQuery_KeepsOtherValues(t *testing.T) {
 	t.Parallel()
 
-	query := "page=2&limit=10&componentId=keboola.ex&keyword=x&author=y&include=state&keys=a&sides=2&sessions=3&sort[code]="
+	query := "page=2&limit=10&componentId=keboola.ex&keyword=x&author=y&include=state&keys=a&sides=2&sessions=3&ticketid=5&sort[code]="
 
 	assert.Equal(
 		t,
-		"page=2&limit=10&componentId=keboola.ex&keyword=x&author=y&include=state&keys=a&sides=2&sessions=3&sort[code]=[redacted]",
+		"page=2&limit=10&componentId=keboola.ex&keyword=x&author=y&include=state&keys=a&sides=2&sessions=3&ticketid=5&sort[code]=[redacted]",
 		redactQuery(query),
 	)
 }
