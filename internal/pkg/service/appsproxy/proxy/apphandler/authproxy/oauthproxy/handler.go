@@ -91,6 +91,13 @@ func (h *Handler) ServeHTTPOrError(w http.ResponseWriter, req *http.Request) err
 		return h.initErr
 	}
 
+	if req.URL.Path == callbackPath {
+		query := req.URL.Query()
+		if query.Get("state") == "" && query.Get("error") == "" {
+			return svcErrors.NewBadRequestError(errors.New(`the sign-in link is incomplete, open the application again`))
+		}
+	}
+
 	// Pass request to OAuth2Proxy
 	h.proxyHandler.ServeHTTP(w, req) // errors are handled by the page writer
 	return nil

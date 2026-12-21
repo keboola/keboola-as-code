@@ -28,6 +28,7 @@ type errorPageData struct {
 	Email            string
 	ProviderName     string
 	SwitchAccountURL string
+	OpenApp          bool
 }
 
 // errorCopy is the plain-language version of an HTTP status, for the error page.
@@ -210,6 +211,7 @@ func newErrorPageData(app *api.AppConfig, status int, details, exceptionID strin
 		Details:     details,
 		ExceptionID: exceptionID,
 		errorCopy:   copyForStatus(status),
+		OpenApp:     status == http.StatusBadRequest && app != nil,
 	}
 
 	// App info is filled in for requests/errors related to an app, otherwise it is empty

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	middlewareapi "github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/middleware"
@@ -108,6 +109,13 @@ func proxyConfig(
 		// Bypass internal paths
 		if config.IsInternalPath(req.URL.Path) {
 			return false
+		}
+
+		// Every login start overwrites the CSRF cookie that holds the PKCE verifier of the login in progress,
+		// and only a page load can finish a login.
+		if mode := req.Header.Get("Sec-Fetch-Mode"); mode != "" && !strings.EqualFold(mode, "navigate") {
+			rw.WriteHeader(http.StatusUnauthorized)
+			return true
 		}
 
 		return selector.OnNeedsLogin(&app, pageWriter.WriteError)(rw, req)
