@@ -62,6 +62,11 @@ func RedactURL(url string) string {
 	return redactRequestURL(url)
 }
 
+// RedactQuery is the same rule for a query string without the `?`, for example to write a masked `url.query` yourself.
+func RedactQuery(query string) string {
+	return redactQuery(query)
+}
+
 // maxNestedURLDepth is how many levels of relative URLs inside values are looked into. Every level costs one more pass
 // over the URL, and without a limit the cost of a long URL grows with the square of its length or more.
 const maxNestedURLDepth = 3

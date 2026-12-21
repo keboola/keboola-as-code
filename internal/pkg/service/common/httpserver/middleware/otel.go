@@ -105,7 +105,7 @@ func spanRequestAttrs(cfg *Config, req *http.Request) (out []attribute.KeyValue)
 
 	// Query, secret values are masked
 	if req.URL.RawQuery != "" {
-		out = append(out, attribute.String(attrURLQuery, redactedQuery(req.URL.RawQuery)))
+		out = append(out, attribute.String(attrURLQuery, telemetry.RedactQuery(req.URL.RawQuery)))
 	}
 
 	// Headers
@@ -171,9 +171,4 @@ func headerValue(cfg *Config, key string, values []string) string {
 		values = redacted
 	}
 	return strings.Join(values, ";")
-}
-
-// redactedQuery masks the values of the secret query parameters, see telemetry.RedactURL.
-func redactedQuery(rawQuery string) string {
-	return strings.TrimPrefix(telemetry.RedactURL("?"+rawQuery), "?")
 }
