@@ -43,7 +43,7 @@ func exportedSpans(t *testing.T, recorder *teltest.Recorder, marker string) stri
 	return spans
 }
 
-func TestOAuthCallbackQueryNotInSpans(t *testing.T) {
+func TestOAuthCallbackQueryNotInSpans(t *testing.T) { //nolint:paralleltest
 	env, recorder := startTracedRefreshEnv(t)
 
 	const code, state = "oauth-code-value-1f3a", "oauth-state-value-9c7d"
@@ -54,7 +54,7 @@ func TestOAuthCallbackQueryNotInSpans(t *testing.T) {
 	assert.NotContains(t, spans, state)
 }
 
-func TestOAuthRedirectStateNotInSpans(t *testing.T) {
+func TestOAuthRedirectStateNotInSpans(t *testing.T) { //nolint:paralleltest
 	env, recorder := startTracedRefreshEnv(t)
 
 	resp := env.get(oidcHost, "/", nil, nil)
@@ -68,7 +68,7 @@ func TestOAuthRedirectStateNotInSpans(t *testing.T) {
 	assert.NotContains(t, spans, state)
 }
 
-func TestOAuthCallbackRefererNotInSpans(t *testing.T) {
+func TestOAuthCallbackRefererNotInSpans(t *testing.T) { //nolint:paralleltest
 	env, recorder := startTracedRefreshEnv(t)
 
 	const code, state = "oauth-code-value-1f3a", "oauth-state-value-9c7d"
@@ -119,7 +119,7 @@ func secretQuery() string {
 	return q.String()
 }
 
-func TestSecretQueryNotInRefererSpans(t *testing.T) {
+func TestSecretQueryNotInRefererSpans(t *testing.T) { //nolint:paralleltest
 	env, recorder := startTracedRefreshEnv(t)
 
 	page := "https://" + oidcHost + "/page?" + secretQuery()
