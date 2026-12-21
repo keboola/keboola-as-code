@@ -412,3 +412,42 @@ func TestTracing_ConfigLoadIsInTraceOfRequest(t *testing.T) { //nolint:parallelt
 	assert.Equal(t, server.SpanContext().TraceID(), loads[0].SpanContext().TraceID())
 	assert.Equal(t, server.SpanContext().SpanID(), loads[0].Parent().SpanID())
 }
+
+func TestTracing_ServerSpanIsNamedAfterRoute(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	tests := []struct {
+		name, target, route string
+	}{
+		{"callback", "https://public-123.hub.keboola.local/_proxy/callback", "/_proxy/callback"},
+		{"sign_in", "https://public-123.hub.keboola.local/_proxy/sign_in", "/_proxy/sign_in"},
+		{"sign_out", "https://public-123.hub.keboola.local/_proxy/sign_out", "/_proxy/sign_out"},
+		{"form", "https://public-123.hub.keboola.local/_proxy/form", "/_proxy/form"},
+		{"selection", "https://public-123.hub.keboola.local/_proxy/selection", "/_proxy/selection"},
+		{"preview", "https://public-123.hub.keboola.local/_proxy/preview", "/_proxy/preview"},
+		{"app_user_token", "https://public-123.hub.keboola.local/_proxy/app-user-token", "/_proxy/app-user-token"},
+		{"other internal", "https://public-123.hub.keboola.local/_proxy/assets/styles.css", "/_proxy/*"},
+		{"api", "https://hub.keboola.local/_proxy/api/v1/health-check", "/_proxy/api/*"},
+		{"app", "https://public-123.hub.keboola.local/users/secret-user-4711/orders?x=1", "/*"},
+		{"unknown host", "https://unknown.hub.keboola.local/users/secret-user-4711", "/*"},
+	}
+	for _, tc := range tests { //nolint:paralleltest // the recorder sets the global providers
+		t.Run(tc.name, func(t *testing.T) {
+			upstreamApp := startUpstreamApp(t)
+			upstream, err := url.Parse(upstreamApp.URL)
+			require.NoError(t, err)
+			handler, recorder, _ := newTracedProxy(t, upstream)
+
+			serve(t, handler, tc.target, nil)
+
+			var roots []sdktrace.ReadOnlySpan
+			for _, span := range serverSpans(recorder) {
+				if !span.Parent().IsValid() {
+					roots = append(roots, span)
+				}
+			}
+			require.Len(t, roots, 1)
+			assert.Equal(t, "GET "+tc.route, roots[0].Name())
+			assert.Contains(t, roots[0].Attributes(), attribute.String("http.route", tc.route))
+			assert.NotContains(t, roots[0].Name(), "secret-user-4711")
+		})
+	}
+}

@@ -161,9 +161,41 @@ func spanHeaders() []string {
 // because end users send their own trace headers. A proxied request is always OK, regardless of the status code,
 // the error is on the side of the app. The probes of Kubernetes, the path /health-check, have no span.
 func serverSpan(cfg middleware.Config) middleware.Middleware {
-	inner := middleware.Merge(middleware.OpenTelemetryAttributes(cfg), proxiedRequestOK())
+	inner := middleware.Merge(spanRoute(), middleware.OpenTelemetryAttributes(cfg), proxiedRequestOK())
 	return func(next http.Handler) http.Handler {
 		return telhttp.Handler(inner(next), telhttp.WithPublicEndpoint(), telhttp.WithExcludedPaths("/health-check"))
+	}
+}
+
+// spanRoute names the server span after a route with a few values. The path of an app is never in the name.
+func spanRoute() middleware.Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			telhttp.SetRoute(req.Context(), routeOfPath(req.URL.Path))
+			next.ServeHTTP(w, req)
+		})
+	}
+}
+
+func routeOfPath(path string) string {
+	switch path {
+	case config.InternalPrefix + "/callback",
+		config.InternalPrefix + "/sign_in",
+		config.InternalPrefix + "/sign_out",
+		config.InternalPrefix + "/form",
+		config.InternalPrefix + "/selection",
+		config.InternalPrefix + "/preview",
+		config.InternalPrefix + "/app-user-token":
+		return path
+	default:
+	}
+	switch {
+	case path == config.InternalPrefix+"/api" || strings.HasPrefix(path, config.InternalPrefix+"/api/"):
+		return config.InternalPrefix + "/api/*"
+	case config.IsInternalPath(path):
+		return config.InternalPrefix + "/*"
+	default:
+		return "/*"
 	}
 }
 
