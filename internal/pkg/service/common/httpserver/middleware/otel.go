@@ -3,10 +3,10 @@ package middleware
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 
+	telemetry "github.com/keboola/go-opentelemetry"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -105,7 +105,7 @@ func spanRequestAttrs(cfg *Config, req *http.Request) (out []attribute.KeyValue)
 
 	// Query, secret values are masked
 	if req.URL.RawQuery != "" {
-		out = append(out, attribute.String(attrURLQuery, redactQueryPairs(req.URL.RawQuery, cfg)))
+		out = append(out, attribute.String(attrURLQuery, redactedQuery(req.URL.RawQuery)))
 	}
 
 	// Headers
@@ -163,45 +163,17 @@ func headerValue(cfg *Config, key string, values []string) string {
 	if _, found := cfg.redactedHeaders[key]; found {
 		return maskedValue
 	}
-	if (key == "location" || key == "referer") && len(cfg.redactedQueryParams) > 0 {
+	if key == "location" || key == "referer" {
 		redacted := make([]string, len(values))
 		for i, value := range values {
-			redacted[i] = redactURLQuery(value, cfg)
+			redacted[i] = telemetry.RedactURL(value)
 		}
 		values = redacted
 	}
 	return strings.Join(values, ";")
 }
 
-// redactURLQuery masks the values of the redacted query parameters in a URL.
-func redactURLQuery(rawURL string, cfg *Config) string {
-	base, rest, hasQuery := strings.Cut(rawURL, "?")
-	if !hasQuery {
-		return rawURL
-	}
-	query, fragment, hasFragment := strings.Cut(rest, "#")
-	out := base + "?" + redactQueryPairs(query, cfg)
-	if hasFragment {
-		out += "#" + fragment
-	}
-	return out
-}
-
-// redactQueryPairs masks the values of the redacted parameters in a raw query string.
-func redactQueryPairs(rawQuery string, cfg *Config) string {
-	pairs := strings.Split(rawQuery, "&")
-	for i, pair := range pairs {
-		rawKey, _, hasValue := strings.Cut(pair, "=")
-		if !hasValue {
-			continue
-		}
-		key, err := url.QueryUnescape(rawKey)
-		if err != nil {
-			key = rawKey
-		}
-		if _, found := cfg.redactedQueryParams[strings.ToLower(key)]; found {
-			pairs[i] = rawKey + "=" + maskedValue
-		}
-	}
-	return strings.Join(pairs, "&")
+// redactedQuery masks the values of the secret query parameters, see telemetry.RedactURL.
+func redactedQuery(rawQuery string) string {
+	return strings.TrimPrefix(telemetry.RedactURL("?"+rawQuery), "?")
 }

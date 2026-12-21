@@ -37,8 +37,6 @@ func TestOpenTelemetryMiddleware(t *testing.T) {
 	mux.UseHandler(middleware.OpenTelemetryExtractRoute())
 	cfg := middleware.NewConfig(
 		middleware.WithRedactedRouteParam("secret1"),
-		middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...),
-		middleware.WithRedactedQueryParam("secret2"),
 		middleware.WithRedactedHeader("X-StorageAPI-Token"),
 		middleware.WithFilter(func(req *http.Request) bool {
 			return req.URL.Path != "/api/ignored-all"
@@ -157,7 +155,7 @@ func expectedSpans(tel telemetry.ForTest) tracetest.SpanStubs {
 				attribute.String("user_agent.original", "my-user-agent"),
 				attribute.String("client.address", "192.0.2.1"),
 				attribute.String("url.path", "/api/item/123/my-secret-1"),
-				attribute.String("url.query", "foo=bar&secret2=****&token=****"),
+				attribute.String("url.query", "foo=bar&secret2=[redacted]&token=[redacted]"),
 				attribute.String("network.protocol.version", "1.1"),
 				attribute.String("http.request_id", "<dynamic>"),
 				attribute.String("span.kind", "server"),
@@ -184,8 +182,6 @@ func TestOpenTelemetryMiddleware_RedactedLocationQuery(t *testing.T) {
 
 	const attrKey = "http.response.header.location"
 
-	redactCodeState := middleware.WithRedactedQueryParam("code", "state")
-
 	tests := []struct {
 		name      string
 		options   []middleware.Option
@@ -194,57 +190,51 @@ func TestOpenTelemetryMiddleware_RedactedLocationQuery(t *testing.T) {
 	}{
 		{
 			name:      "no query",
-			options:   []middleware.Option{redactCodeState},
+			options:   nil,
 			locations: []string{"https://idp.example.com/authorize"},
 			expected:  "https://idp.example.com/authorize",
 		},
 		{
 			name:      "query and fragment",
-			options:   []middleware.Option{redactCodeState},
+			options:   nil,
 			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc&bar=2#frag?state=x"},
-			expected:  "https://idp.example.com/authorize?foo=1&state=****&bar=2#frag?state=x",
+			expected:  "https://idp.example.com/authorize?foo=1&state=[redacted]&bar=2#frag?state=x",
 		},
 		{
 			name:      "valueless param",
-			options:   []middleware.Option{redactCodeState},
+			options:   nil,
 			locations: []string{"https://idp.example.com/authorize?state&foo=1"},
 			expected:  "https://idp.example.com/authorize?state&foo=1",
 		},
 		{
 			name:      "percent-encoded key",
-			options:   []middleware.Option{redactCodeState},
+			options:   nil,
 			locations: []string{"https://idp.example.com/authorize?St%61te=abc&c%6fde=def&foo=1"},
-			expected:  "https://idp.example.com/authorize?St%61te=****&c%6fde=****&foo=1",
+			expected:  "https://idp.example.com/authorize?St%61te=[redacted]&c%6fde=[redacted]&foo=1",
 		},
 		{
 			name:      "case-insensitive key",
-			options:   []middleware.Option{redactCodeState},
+			options:   nil,
 			locations: []string{"https://idp.example.com/authorize?STATE=abc&Code=def"},
-			expected:  "https://idp.example.com/authorize?STATE=****&Code=****",
+			expected:  "https://idp.example.com/authorize?STATE=[redacted]&Code=[redacted]",
 		},
 		{
 			name:      "repeated key",
-			options:   []middleware.Option{redactCodeState},
+			options:   nil,
 			locations: []string{"https://idp.example.com/authorize?state=a&state=b"},
-			expected:  "https://idp.example.com/authorize?state=****&state=****",
+			expected:  "https://idp.example.com/authorize?state=[redacted]&state=[redacted]",
 		},
 		{
 			name:      "duplicate Location headers",
-			options:   []middleware.Option{redactCodeState},
+			options:   nil,
 			locations: []string{"https://one.example.com/?foo=1", "https://two.example.com/?code=def&state=abc"},
-			expected:  "https://one.example.com/?foo=1;https://two.example.com/?code=****&state=****",
+			expected:  "https://one.example.com/?foo=1;https://two.example.com/?code=[redacted]&state=[redacted]",
 		},
 		{
 			name:      "redacted header takes precedence",
-			options:   []middleware.Option{redactCodeState, middleware.WithRedactedHeader("Location")},
+			options:   []middleware.Option{middleware.WithRedactedHeader("Location")},
 			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc"},
 			expected:  "****",
-		},
-		{
-			name:      "secret query params",
-			options:   []middleware.Option{middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...)},
-			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc&token=t"},
-			expected:  "https://idp.example.com/authorize?foo=1&state=****&token=****",
 		},
 	}
 
@@ -285,7 +275,7 @@ func TestOpenTelemetryMiddleware_RedactedRefererQuery(t *testing.T) {
 	t.Parallel()
 
 	tel := telemetry.NewForTest(t)
-	cfg := middleware.NewConfig(middleware.WithRedactedQueryParam("code", "state"))
+	cfg := middleware.NewConfig()
 	handler := middleware.Wrap(
 		http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusOK) }),
 		middleware.RequestInfo(),
@@ -304,7 +294,7 @@ func TestOpenTelemetryMiddleware_RedactedRefererQuery(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, "https://app.example.com/_proxy/callback?foo=1&Code=****&%73tate=****#frag", actual)
+	assert.Equal(t, "https://app.example.com/_proxy/callback?foo=1&Code=[redacted]&%73tate=[redacted]#frag", actual)
 }
 
 func TestOpenTelemetryMiddleware_AllowedHeaders(t *testing.T) {
@@ -366,4 +356,38 @@ func TestOpenTelemetryMiddleware_QueryWithoutRedactedParams(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{"a=1&b=2"}, values)
+}
+
+func TestOpenTelemetryMiddleware_MasksSecretQueryValues(t *testing.T) {
+	t.Parallel()
+
+	tel := telemetry.NewForTest(t)
+	cfg := middleware.NewConfig()
+	handler := middleware.Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "https://idp.example.com/a?foo=visible&X-Amz-Security-Token=aws-secret")
+			w.WriteHeader(http.StatusFound)
+		}),
+		middleware.RequestInfo(),
+		middleware.Filter(cfg),
+		middleware.OpenTelemetry(tel.TracerProvider(), tel.MeterProvider(), cfg),
+	)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?foo=visible&X-Amz-Security-Token=aws-secret&api-key=my-key", nil)
+	req.Header.Set("Referer", "https://app.example.com/cb?foo=visible&api-key=my-key")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	actual := map[string]string{}
+	for _, span := range tel.Spans(t) {
+		for _, attr := range span.Attributes {
+			switch string(attr.Key) {
+			case "url.query", "http.header.referer", "http.response.header.location":
+				actual[string(attr.Key)] = attr.Value.AsString()
+			}
+		}
+	}
+	assert.Equal(t, map[string]string{
+		"url.query":                     "foo=visible&X-Amz-Security-Token=[redacted]&api-key=[redacted]",
+		"http.header.referer":           "https://app.example.com/cb?foo=visible&api-key=[redacted]",
+		"http.response.header.location": "https://idp.example.com/a?foo=visible&X-Amz-Security-Token=[redacted]",
+	}, actual)
 }

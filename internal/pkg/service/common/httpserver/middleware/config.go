@@ -12,7 +12,6 @@ type Config struct {
 	accessLogFilters    []FilterFn
 	tracingFilters      []FilterFn
 	redactedRouteParams map[string]struct{}
-	redactedQueryParams map[string]struct{}
 	redactedHeaders     map[string]struct{}
 	allowedHeaders      map[string]struct{}
 }
@@ -59,15 +58,6 @@ func WithRedactedRouteParam(params ...string) Option {
 	}
 }
 
-// WithRedactedQueryParam defines query parameters excluded from tracing.
-func WithRedactedQueryParam(params ...string) Option {
-	return func(c *Config) {
-		for _, p := range params {
-			c.redactedQueryParams[strings.ToLower(p)] = struct{}{}
-		}
-	}
-}
-
 // WithRedactedHeader defines headers excluded from tracing.
 func WithRedactedHeader(headers ...string) Option {
 	return func(c *Config) {
@@ -92,7 +82,6 @@ func WithAllowedHeaders(headers ...string) Option {
 func NewConfig(opts ...Option) Config {
 	cfg := Config{
 		redactedRouteParams: make(map[string]struct{}),
-		redactedQueryParams: make(map[string]struct{}),
 		redactedHeaders: map[string]struct{}{
 			"authorization":       {},
 			"www-authenticate":    {},
@@ -106,13 +95,4 @@ func NewConfig(opts ...Option) Config {
 		o(&cfg)
 	}
 	return cfg
-}
-
-// SecretQueryParams returns the names of query parameters with secret values, for WithRedactedQueryParam.
-func SecretQueryParams() []string {
-	return []string{
-		"access_token", "api_key", "apikey", "auth", "authorization", "client_secret", "code", "code_verifier",
-		"credential", "device_code", "id_token", "jwt", "otp", "passwd", "password", "pwd", "refresh_token",
-		"secret", "sessionid", "sid", "sig", "signature", "state", "token", "user_code",
-	}
 }

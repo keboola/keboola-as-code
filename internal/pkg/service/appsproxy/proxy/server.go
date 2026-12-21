@@ -100,7 +100,6 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 		ExceptionIDPrefix: ExceptionIDPrefix,
 		MiddlewareOptions: []middleware.Option{
 			middleware.WithRedactedHeader("X-StorageAPI-Token"),
-			middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...),
 			middleware.WithAllowedHeaders(spanHeaders()...),
 			// The trace of the request is continued from the outer server span, see serverSpan.
 			middleware.WithPropagators(propagation.NewCompositeTextMapPropagator()),
@@ -134,7 +133,6 @@ func NewHandler(ctx context.Context, d dependencies.ServiceScope) http.Handler {
 
 	// Wrap handler with middlewares
 	middlewareCfg := middleware.NewConfig(
-		middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...),
 		middleware.WithAllowedHeaders(spanHeaders()...),
 	)
 	return middleware.Wrap(
