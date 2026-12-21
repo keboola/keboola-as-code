@@ -139,3 +139,23 @@ func TestLoggerMiddleware_MasksSecretQueryValues(t *testing.T) {
 	assert.NotContains(t, logs, "my-code")
 	assert.Contains(t, logs, "/cb?foo=visible&X-Amz-Security-Token=[redacted]&api-key=[redacted]&CODE=[redacted]")
 }
+
+func TestLoggerMiddleware_MasksFirstQueryValueAfterAmpersandInPath(t *testing.T) {
+	t.Parallel()
+
+	cfg := middleware.NewConfig()
+	logger := log.NewDebugLogger()
+	handler := middleware.Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusOK) }),
+		middleware.RequestInfo(),
+		middleware.Filter(cfg),
+		middleware.Logger(logger, cfg),
+	)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/a&b?code=first-secret&foo=visible", nil)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	logs := logger.AllMessages()
+	assert.NotContains(t, logs, "first-secret")
+	assert.Contains(t, logs, "foo=visible")
+}
