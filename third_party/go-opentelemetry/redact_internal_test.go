@@ -137,6 +137,75 @@ func TestRedactRequestURL(t *testing.T) {
 			"/cb?rd=%2Fapp%3Fpage%3D2&a=1",
 		},
 		{"a question mark in a value stays as it is", "/cb?q=what%3F&a=1", "/cb?q=what%3F&a=1"},
+		{"an ampersand in the path, secret first value", "/a&b?code=SECRET", "/a&b?code=[redacted]"},
+		{"an ampersand in the path, more pairs", "/a&b=1?code=SECRET&page=2", "/a&b=1?code=[redacted]&page=2"},
+		{"an ampersand in the path, fragment", "/a&b#access_token=SECRET", "/a&b#access_token=[redacted]"},
+		{
+			"an ampersand in the path of an absolute URL",
+			"https://u:pw@h.test/a&b?code=SECRET",
+			"https://h.test/a&b?code=[redacted]",
+		},
+		{"the path is not a query", "/a&token=SECRET/x", "/a&token=SECRET/x"},
+		{
+			"a query string without a question mark in a value, encoded",
+			"/cb?next=a%26token%3DSECRET&page=2",
+			"/cb?next=a&token=[redacted]&page=2",
+		},
+		{
+			"a query string in a value, with a later question mark",
+			"/cb?filter=a%26token%3DSECRET%26next%3D%2Fx%3Fy%3D1",
+			"/cb?filter=a&token=[redacted]&next=/x?y=1",
+		},
+		{
+			"a query string in a value, with a later fragment",
+			"/cb?f=x%26token%3DSECRET%23frag",
+			"/cb?f=x&token=[redacted]#frag",
+		},
+		{
+			"a query string in a value, ending with a question mark",
+			"https://h.test/a?b=c%26token%3DSECRET%3Fz",
+			"https://h.test/a?b=c&token=[redacted]",
+		},
+		{
+			"a relative URL with a query string in its path, in a value",
+			"/cb?state=ok&rd=%2Fapp%26token%3DSECRET%3Fpage%3D2",
+			"/cb?state=[redacted]&rd=/app&token=[redacted]",
+		},
+		{
+			"the first pair of a query string in a value",
+			"/cb?q=state%3Dopen%26page%3D2",
+			"/cb?q=state=[redacted]&page=2",
+		},
+		{
+			"the first pair of a query string in a value, with a later question mark",
+			"/cb?q=token%3DSECRET%3Fx%3D1",
+			"/cb?q=token=[redacted]",
+		},
+		{
+			"a query string without a question mark in a value, a harmless pair stays",
+			"/cb?next=a%26page%3D2",
+			"/cb?next=a%26page%3D2",
+		},
+		{
+			"a relative URL with a scheme in a later pair, encoded",
+			"/cb?rd=%2Fapp%3Ftoken%3DSECRET%26next%3Dhttps%3A%2F%2Fa.test",
+			"/cb?rd=/app?token=[redacted]&next=https://a.test",
+		},
+		{
+			"a relative URL with a scheme in a later pair, raw",
+			"/cb?rd=/app?token=SECRET;next=https://a.test",
+			"/cb?rd=/app?token=[redacted]",
+		},
+		{
+			"a URL with a query in a text value is cut to the host",
+			"/cb?msg=see%20https%3A%2F%2Fh.test%2Fdoc%3Fpage%3D2%20please",
+			"/cb?msg=see https://h.test please",
+		},
+		{
+			"a value that starts with a scheme is cut to the host",
+			"/cb?rd=https%3A%2F%2Fa.test%2Fapp%3Ftoken%3DSECRET",
+			"/cb?rd=https://a.test",
+		},
 		// A value is decoded once, so a double encoded relative URL is not looked into.
 		{
 			"a double encoded relative URL in a value stays as it is",
@@ -177,6 +246,31 @@ func TestRedactRequestURL_LooksIntoANestedValueThreeLevelsDeep(t *testing.T) {
 	}
 }
 
+// The depth limit is part of the rule: a value is followed down three steps. Each nested query and each extra `=` in a
+// chain is one step, and the parts below the third step stay as they are.
+func TestRedactRequestURL_DepthLimitCountsEachEqualsSignOfAChain(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ name, url, want string }{
+		{
+			"a chain of three steps is followed",
+			"/cb?a=b=c=d?token=SECRET",
+			"/cb?a=b=c=d?token=[redacted]",
+		},
+		{
+			"the part below the third step of a chain stays as it is",
+			"/cb?a=b=c=d=e?token=SECRET",
+			"/cb?a=b=c=d=e?token=SECRET",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, redactRequestURL(tt.url))
+		})
+	}
+}
+
 // The bound is loose on purpose: a URL of 32 KB with a nested pair in every value took from two to thirty seconds when
 // the nesting had no limit, and it takes a few milliseconds with the limit.
 func TestRedactRequestURL_DeepNestingIsCheap(t *testing.T) {
@@ -195,6 +289,16 @@ func TestRedactRequestURL_DeepNestingIsCheap(t *testing.T) {
 			assert.Less(t, time.Since(start), time.Second)
 		})
 	}
+}
+
+func TestRedactQuery_LooksIntoAQueryStringInAValueWithALaterQuestionMark(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(
+		t,
+		"filter=a&token=[redacted]&next=/x?y=1",
+		redactQuery("filter=a%26token%3DSECRET%26next%3D%2Fx%3Fy%3D1"),
+	)
 }
 
 func TestRedactQuery_HidesTheValueOfASecretKey(t *testing.T) {

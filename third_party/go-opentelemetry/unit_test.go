@@ -2,10 +2,12 @@ package telemetry_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	telemetry "github.com/keboola/go-opentelemetry"
 	"github.com/stretchr/testify/assert"
@@ -133,4 +135,56 @@ func TestSlogHandler_NoIDsWithoutASpan(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &line))
 	assert.NotContains(t, line, "trace_id")
 	assert.NotContains(t, line, "span_id")
+}
+
+type capturedRecords struct {
+	slog.Handler
+	records []slog.Record
+}
+
+func (h *capturedRecords) Handle(_ context.Context, record slog.Record) error {
+	h.records = append(h.records, record)
+	return nil
+}
+
+func attrsOf(record slog.Record) map[string]string {
+	attrs := map[string]string{}
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = attr.Value.String()
+		return true
+	})
+	return attrs
+}
+
+// A record with many attributes can have room left in its storage. Two handlers that add ids to the same record, for
+// two contexts, must not write into the same storage.
+//
+//nolint:paralleltest // Init sets the global tracer provider and propagator.
+func TestSlogHandler_DoesNotShareTheStorageOfARecordWithAnotherHandler(t *testing.T) {
+	tel, _ := initRecording(t)
+	tracer := tel.TracerProvider().Tracer("test")
+	ctxA, spanA := tracer.Start(t.Context(), "a")
+	defer spanA.End()
+	ctxB, spanB := tracer.Start(t.Context(), "b")
+	defer spanB.End()
+	traceA, _ := telemetry.TraceIDs(ctxA)
+	traceB, _ := telemetry.TraceIDs(ctxB)
+
+	for attrCount := 6; attrCount <= 16; attrCount++ {
+		record := slog.NewRecord(time.Time{}, slog.LevelInfo, "message", 0)
+		for i := range attrCount {
+			record.AddAttrs(slog.Int("k"+string(rune('a'+i)), i))
+		}
+		first, second := &capturedRecords{}, &capturedRecords{}
+
+		require.NoError(t, telemetry.SlogHandler(first).Handle(ctxA, record))
+		require.NoError(t, telemetry.SlogHandler(second).Handle(ctxB, record))
+
+		gotFirst, gotSecond := attrsOf(first.records[0]), attrsOf(second.records[0])
+		assert.Equal(t, traceA, gotFirst["trace_id"], attrCount)
+		assert.Equal(t, traceB, gotSecond["trace_id"], attrCount)
+		assert.NotContains(t, gotSecond, "!BUG", attrCount)
+		assert.Len(t, gotSecond, attrCount+2, attrCount)
+		assert.Len(t, attrsOf(record), attrCount, "the record of the caller is not changed")
+	}
 }

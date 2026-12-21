@@ -65,12 +65,19 @@ func redactSpan(span sdktrace.ReadOnlySpan) sdktrace.ReadOnlySpan {
 		events[i] = event
 	}
 
+	links := make([]sdktrace.Link, len(span.Links()))
+	for i, link := range span.Links() {
+		link.Attributes = redactTextAttributes(link.Attributes)
+		links[i] = link
+	}
+
 	return redactedSpan{
 		ReadOnlySpan: span,
 		name:         redactInText(span.Name()),
 		attributes:   attributes,
 		status:       status,
 		events:       events,
+		links:        links,
 	}
 }
 
@@ -80,12 +87,14 @@ type redactedSpan struct {
 	attributes []attribute.KeyValue
 	status     sdktrace.Status
 	events     []sdktrace.Event
+	links      []sdktrace.Link
 }
 
 func (s redactedSpan) Name() string                     { return s.name }
 func (s redactedSpan) Attributes() []attribute.KeyValue { return s.attributes }
 func (s redactedSpan) Status() sdktrace.Status          { return s.status }
 func (s redactedSpan) Events() []sdktrace.Event         { return s.events }
+func (s redactedSpan) Links() []sdktrace.Link           { return s.links }
 
 func redactClientAttributes(attributes []attribute.KeyValue) []attribute.KeyValue {
 	redacted := make([]attribute.KeyValue, 0, len(attributes))

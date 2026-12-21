@@ -56,9 +56,11 @@ OTLP/HTTP with protobuf.
 | `OTEL_METRICS_EXPORTER` | `otlp` | Or `none`. Any other value, such as `prometheus`, is reported in one warning and handled as `none`: no metrics are sent. |
 | `OTEL_METRIC_EXPORT_INTERVAL`, `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | 60 s, cumulative | The SDK defaults. |
 
-`Init` writes the warning above, and every error that the SDK reports later, such as a failed export, to stderr as one
-JSON line each, for example `{"time":"...","level":"ERROR","msg":"opentelemetry error","error":"..."}`. A service that
-logs JSON can keep parsing its stderr.
+`Init` writes the warning above, and every error that the SDK hands to the OTel error handler later, such as a failed
+export, to stderr as one JSON line each, for example
+`{"time":"...","level":"ERROR","msg":"opentelemetry error","error":"..."}`. The diagnostic messages that the SDK writes
+through the global logr logger, for example for a bad `OTEL_EXPORTER_OTLP_HEADERS`, stay plain text on stderr. Call
+`otel.SetLogger` with a logr logger of your own before `Init` to change that.
 
 ## Record an error
 
@@ -164,7 +166,8 @@ handler := telhttp.Handler(mux, telhttp.WithExcludedPaths("/health-check"))
   trusted: the span is a new root and links to the span of the caller.
 - A panic of the handler sets the status ERROR, and the panic goes on.
 
-For another router, call `telhttp.SetRoute` after the routing. It names the span `METHOD route` and sets `http.route`.
+For another router, call `telhttp.SetRoute` after the routing. It names the SERVER span `METHOD route` and sets
+`http.route`, also when a middleware between `Handler` and the router started a span of its own.
 
 ```go
 telhttp.SetRoute(r.Context(), "/items/{id}")
@@ -188,11 +191,12 @@ client := &http.Client{Transport: telhttp.Transport(nil)}
   `http.url`, `url.original`, `url.query` and `http.target` keep the path, and lose user info and the value of every
   secret query key (`token`, `code`, `state`, `sig`, `password`, `assertion`, `ticket`, `*key`, `*session` and similar).
   The names follow the PHP [opentelemetry-bundle](https://github.com/keboola/opentelemetry-bundle). A relative URL in a
-  value, such as `rd=%2Fapp%3Ftoken%3Dx`, loses the values of its own secret keys, down to three levels. A value is
-  decoded once, so a URL that is encoded twice is not looked into.
+  value, such as `rd=%2Fapp%3Ftoken%3Dx`, loses the values of its own secret keys. A value is followed down 3 steps;
+  each nested query and each extra `=` in a chain is one step; deeper parts stay as they are. A value is decoded once,
+  so a URL that is encoded twice is not looked into.
   `RedactURL(url)` and `RedactQuery(query)` apply the same rule to a URL string and to a query string, for example for an
   access log line.
-- In the name, the status description, the events and every other string value of a span, a URL is cut to
+- In the name, the status description, the events, the links and every other string value of a span, a URL is cut to
   `scheme://host:port`. A URL in quotes, as Go prints the URL of a failed request, ends at the closing quote. Known
   limit: a quoted URL that holds a bare quote character ends at that quote, and the text after it is not cut.
 - `KBC_OTEL_REDACTION=off` (also `false`, `0`, `no`) switches the redaction off. Any other value keeps it on.

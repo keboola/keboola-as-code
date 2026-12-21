@@ -171,6 +171,38 @@ func TestSetRoute_RenamesTheServerSpan(t *testing.T) {
 	assert.Equal(t, "/projects/{id}", route)
 }
 
+// A middleware between Handler and the router may start a span and pass its context down. SetRoute still names the
+// SERVER span, and leaves the span of the middleware as it is.
+//
+//nolint:paralleltest // NewRecorder sets the global tracer provider and propagator.
+func TestSetRoute_NamesTheServerSpanBehindAMiddlewareWithItsOwnSpan(t *testing.T) {
+	tp, recorder := teltest.NewRecorder(t)
+	router := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		telhttp.SetRoute(r.Context(), "/items/{id}")
+		w.WriteHeader(http.StatusOK)
+	})
+	auth := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, span := tp.TracerProvider().Tracer("test").Start(r.Context(), "auth")
+		defer span.End()
+		router.ServeHTTP(w, r.WithContext(ctx))
+	})
+
+	serve(t, telhttp.Handler(auth), http.MethodGet, "/items/7")
+
+	require.Len(t, recorder.Spans(), 2)
+	for _, span := range recorder.Spans() {
+		_, hasRoute := attr(span, "http.route")
+		switch span.SpanKind() {
+		case trace.SpanKindServer:
+			assert.Equal(t, "GET /items/{id}", span.Name())
+			assert.True(t, hasRoute, "the SERVER span has http.route")
+		default:
+			assert.Equal(t, "auth", span.Name())
+			assert.False(t, hasRoute, "the span of the middleware has no http.route")
+		}
+	}
+}
+
 // A catch-all pattern of the mux in front of another router must not hide the route that the router sets.
 //
 //nolint:paralleltest // NewRecorder sets the global tracer provider and propagator.

@@ -91,11 +91,12 @@ func markPanic(next http.Handler) http.Handler {
 
 type routeKey struct{}
 
-// routeState holds what the span needs to know about the route of a request: whether SetRoute was called, and the
-// pattern of a mux in front of Handler.
+// routeState holds what the span needs to know about the route of a request: whether SetRoute was called, the
+// pattern of a mux in front of Handler, and the SERVER span.
 type routeState struct {
 	set          atomic.Bool
 	outerPattern string
+	server       trace.Span
 }
 
 // trackRoute names the SERVER span after the pattern of the http.ServeMux that matched, unless the handler called
@@ -108,6 +109,7 @@ func trackRoute(next http.Handler) http.Handler {
 		r = r.WithContext(r.Context())
 		if state != nil {
 			r.Pattern = state.outerPattern
+			state.server = trace.SpanFromContext(r.Context())
 		}
 		defer func() {
 			if state == nil || state.set.Load() {
@@ -139,13 +141,16 @@ func routeOfPattern(pattern string) string {
 }
 
 // SetRoute names the SERVER span of the request after its method and the route, for example "GET /items/{id}", and
-// sets http.route. Call it from a router that knows the route only after the routing. It does nothing when ctx has no
-// recording span.
+// sets http.route. Call it from a router that knows the route only after the routing. A middleware that started a span
+// of its own does not change which span is named. It does nothing when the span is not recording.
 func SetRoute(ctx context.Context, route string) {
+	span := trace.SpanFromContext(ctx)
 	if state, ok := ctx.Value(routeKey{}).(*routeState); ok {
 		state.set.Store(true)
+		if state.server != nil {
+			span = state.server
+		}
 	}
-	span := trace.SpanFromContext(ctx)
 	if !span.IsRecording() {
 		return
 	}
