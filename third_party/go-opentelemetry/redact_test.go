@@ -111,6 +111,66 @@ func TestRedaction_OwnRequestURLOnServerInternalAndConsumerSpans(t *testing.T) {
 	}
 }
 
+// A URL in a value is cut to its host, or loses the secret query values after a space.
+//
+//nolint:paralleltest // Init sets the global tracer provider and propagator.
+func TestRedaction_OwnRequestURLWithAURLInAValue(t *testing.T) {
+	t.Setenv("KBC_OTEL_REDACTION", "")
+
+	tests := []struct{ name, rd, want string }{
+		{
+			"a space in the path",
+			"%2Fapp%3Fnext%3Dhttps%3A%2F%2Fa.test%2Fteam%20folder%3Ftoken%3DSECRET-CANARY",
+			"/app?next=https://a.test folder?token=[redacted]",
+		},
+		{
+			"a JSON state",
+			"%2Fapp%3Fnext%3Dhttps%3A%2F%2Fidp.test%2Fauth%3Fstate%3D%257B%2522csrf%2522%253A%2522TAIL%2522%257D",
+			"/app?next=https://idp.test",
+		},
+	}
+	for _, tt := range tests {
+		for _, kind := range []trace.SpanKind{trace.SpanKindServer, trace.SpanKindInternal, trace.SpanKindConsumer} {
+			t.Run(tt.name+" "+kind.String(), func(t *testing.T) {
+				span := ended(t, kind, func(span trace.Span) {
+					span.SetAttributes(
+						attribute.String("http.target", "/cb?rd="+tt.rd),
+						attribute.String("url.query", "rd="+tt.rd),
+					)
+				})
+
+				target, _ := attrValue(span, "http.target")
+				assert.Equal(t, "/cb?rd="+tt.want, target.AsString())
+				query, _ := attrValue(span, "url.query")
+				assert.Equal(t, "rd="+tt.want, query.AsString())
+			})
+		}
+	}
+}
+
+// A question mark inside a key does not hide the name before it.
+//
+//nolint:paralleltest // Init sets the global tracer provider and propagator.
+func TestRedaction_OwnRequestURLWithAQuestionMarkInAKey(t *testing.T) {
+	t.Setenv("KBC_OTEL_REDACTION", "")
+
+	for _, kind := range []trace.SpanKind{trace.SpanKindServer, trace.SpanKindInternal, trace.SpanKindConsumer} {
+		t.Run(kind.String(), func(t *testing.T) {
+			span := ended(t, kind, func(span trace.Span) {
+				span.SetAttributes(
+					attribute.String("http.target", "/cb?access_token?type=SECRET-CANARY"),
+					attribute.String("url.query", "access_token?type=SECRET-CANARY"),
+				)
+			})
+
+			target, _ := attrValue(span, "http.target")
+			assert.Equal(t, "/cb?access_token?type=[redacted]", target.AsString())
+			query, _ := attrValue(span, "url.query")
+			assert.Equal(t, "access_token?type=[redacted]", query.AsString())
+		})
+	}
+}
+
 // A URL in an attribute of a span link is a text, as in an attribute of the span.
 //
 //nolint:paralleltest // Init sets the global tracer provider and propagator.

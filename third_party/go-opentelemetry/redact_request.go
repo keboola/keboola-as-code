@@ -11,8 +11,8 @@ import (
 
 var (
 	userInfo    = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@`)
-	queryPair   = regexp.MustCompile(`([?&#])([^=&#?]*)=([^&#]*)`)
-	bracket     = regexp.MustCompile(`[\[\]]+`)
+	queryPair   = regexp.MustCompile(`([?&#])([^=&#]*)=([^&#]*)`)
+	bracket     = regexp.MustCompile(`[\[\]?]+`)
 	schemeStart = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 )
 
@@ -86,7 +86,7 @@ func redactRequestURL(url string) string {
 }
 
 // redactPairs masks the values of the secret keys in the query pairs of text, and looks into the other values for
-// depth more levels. A key does not hold a `?`, so a pair that follows a `?` of a value is found.
+// depth more levels.
 func redactPairs(text string, depth int) string {
 	return queryPair.ReplaceAllStringFunc(text, func(match string) string {
 		groups := queryPair.FindStringSubmatch(match)
@@ -101,14 +101,24 @@ func redactPairs(text string, depth int) string {
 	})
 }
 
-// redactValue treats the value of a query pair as a query string, with or without a path before it, when it has a `?`,
-// `#` or `&`, and as a text when it holds a `://`. A value that starts with a scheme is a text. A value goes through the
-// pairs first, so a secret before a URL in it does not stay.
+// redactValue treats the value of a query pair as a query string, or as a path with a query string when it starts with
+// `/`, when it has a `?`, `#` or `&`, and as a text when it holds a `://`. A value that starts with a scheme is a text,
+// and is cut to its host before it is decoded: after the decoding, a space or a quote in a secret would end the cut and
+// leave the rest of the secret. A value goes through the pairs first, so a secret before a URL in it does not stay. The
+// path of a value is not a key, so a word such as `token` in it hides nothing.
 func redactValue(value string, depth int) string {
+	if schemeStart.MatchString(value) {
+		value = redactInText(value)
+	}
+
 	decoded := rawURLDecode(value)
 	hasScheme := strings.Contains(decoded, "://")
 	if depth > 0 && strings.ContainsAny(decoded, "?#&") && !schemeStart.MatchString(decoded) {
-		nested := strings.TrimPrefix(redactPairs("?"+decoded, depth-1), "?")
+		prefix := "?"
+		if strings.HasPrefix(decoded, "/") {
+			prefix = ""
+		}
+		nested := strings.TrimPrefix(redactPairs(prefix+decoded, depth-1), prefix)
 		if hasScheme {
 			return redactInText(nested)
 		}
@@ -119,6 +129,10 @@ func redactValue(value string, depth int) string {
 		return value
 	}
 	if hasScheme {
+		if depth > 0 {
+			return redactPairs(redactInText(decoded), depth-1)
+		}
+
 		return redactInText(decoded)
 	}
 
@@ -130,11 +144,11 @@ func redactQuery(query string) string {
 }
 
 // isSecretKey tells whether the value of a query key is secret. The key is compared in lower case, without `-` and `_`,
-// and a key such as filter[code] counts when one of its segments does.
+// and a key such as filter[code] or access_token?type counts when one of its segments does.
 func isSecretKey(key string) bool {
 	key = strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(rawURLDecode(key)), "-", ""), "_", "")
 	segments := []string{key}
-	if strings.ContainsAny(key, "[]") {
+	if strings.ContainsAny(key, "[]?") {
 		segments = bracket.Split(key, -1)
 	}
 	if slices.ContainsFunc(segments, isSecretSegment) {
