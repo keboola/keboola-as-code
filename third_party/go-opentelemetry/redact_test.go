@@ -1,0 +1,195 @@
+package telemetry_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+)
+
+const secretURL = "https://user:pw@api.example.com:8443/v1/items?token=secret#frag"
+
+func attrValue(span sdktrace.ReadOnlySpan, key string) (attribute.Value, bool) {
+	for _, kv := range span.Attributes() {
+		if string(kv.Key) == key {
+			return kv.Value, true
+		}
+	}
+	return attribute.Value{}, false
+}
+
+// ended runs fn on a span of the given kind under a local parent, and returns the exported span.
+func ended(t *testing.T, kind trace.SpanKind, fn func(span trace.Span)) sdktrace.ReadOnlySpan {
+	t.Helper()
+
+	tel, exporter := initRecording(t)
+	ctx, parent := tel.TracerProvider().Tracer("test").Start(t.Context(), "parent")
+	_, span := tel.TracerProvider().Tracer("test").Start(ctx, "operation", trace.WithSpanKind(kind))
+	fn(span)
+	span.End()
+	parent.End()
+
+	for _, exported := range exporter.GetSpans().Snapshots() {
+		if exported.Name() == "operation" {
+			return exported
+		}
+	}
+	require.Fail(t, "the span was not exported")
+	return nil
+}
+
+//nolint:paralleltest // Init sets the global tracer provider and propagator.
+func TestRedaction_ClientSpanKeepsOnlyTheOriginOfTheURL(t *testing.T) {
+	t.Setenv("KBC_OTEL_REDACTION", "")
+
+	span := ended(t, trace.SpanKindClient, func(span trace.Span) {
+		span.SetAttributes(
+			attribute.String("url.full", secretURL),
+			attribute.String("http.url", secretURL),
+			attribute.String("url.original", secretURL),
+			attribute.String("url.path", "/v1/items"),
+			attribute.String("url.query", "token=secret"),
+			attribute.String("url.fragment", "frag"),
+			attribute.String("http.target", "/v1/items?token=secret"),
+			attribute.String("server.address", "api.example.com"),
+		)
+	})
+
+	for _, key := range []string{"url.full", "http.url", "url.original"} {
+		value, ok := attrValue(span, key)
+		require.True(t, ok, key)
+		assert.Equal(t, "https://api.example.com:8443", value.AsString(), key)
+	}
+	for _, key := range []string{"url.path", "url.query", "url.fragment", "http.target"} {
+		_, ok := attrValue(span, key)
+		assert.False(t, ok, key)
+	}
+	value, ok := attrValue(span, "server.address")
+	require.True(t, ok)
+	assert.Equal(t, "api.example.com", value.AsString())
+}
+
+// The URL of a request that a service received keeps its path. User info and the values of secret query keys go.
+//
+//nolint:paralleltest // Init sets the global tracer provider and propagator.
+func TestRedaction_OwnRequestURLOnServerInternalAndConsumerSpans(t *testing.T) {
+	t.Setenv("KBC_OTEL_REDACTION", "")
+
+	for _, kind := range []trace.SpanKind{trace.SpanKindServer, trace.SpanKindInternal, trace.SpanKindConsumer} {
+		t.Run(kind.String(), func(t *testing.T) {
+			span := ended(t, kind, func(span trace.Span) {
+				span.SetAttributes(
+					attribute.String("url.path", "/v1/items"),
+					attribute.String("url.full", secretURL),
+					attribute.String("url.query", "code=SECRET1&page=2"),
+					attribute.String("http.target", "/cb?token=SECRET2&limit=10"),
+					attribute.String("http.url", secretURL),
+					attribute.String("url.original", secretURL),
+				)
+			})
+
+			want := map[string]string{
+				"url.path":     "/v1/items",
+				"url.full":     "https://api.example.com:8443/v1/items?token=[redacted]#frag",
+				"url.query":    "code=[redacted]&page=2",
+				"http.target":  "/cb?token=[redacted]&limit=10",
+				"http.url":     "https://api.example.com:8443/v1/items?token=[redacted]#frag",
+				"url.original": "https://api.example.com:8443/v1/items?token=[redacted]#frag",
+			}
+			for key, expected := range want {
+				value, ok := attrValue(span, key)
+				require.True(t, ok, key)
+				assert.Equal(t, expected, value.AsString(), key)
+			}
+		})
+	}
+}
+
+// A URL in any other string attribute is a text, as in the PHP bundle.
+//
+//nolint:paralleltest // Init sets the global tracer provider and propagator.
+func TestRedaction_URLInAnyStringAttributeOfAnySpan(t *testing.T) {
+	t.Setenv("KBC_OTEL_REDACTION", "")
+
+	for _, kind := range []trace.SpanKind{
+		trace.SpanKindClient, trace.SpanKindServer, trace.SpanKindInternal, trace.SpanKindProducer,
+	} {
+		t.Run(kind.String(), func(t *testing.T) {
+			span := ended(t, kind, func(span trace.Span) {
+				span.SetAttributes(
+					attribute.String("callback", "https://h.example.com/p?token=SECRET"),
+					attribute.StringSlice("urls", []string{"https://a.example.com/x?code=S", "plain"}),
+					attribute.Int("count", 3),
+				)
+			})
+
+			callback, _ := attrValue(span, "callback")
+			assert.Equal(t, "https://h.example.com", callback.AsString())
+			urls, _ := attrValue(span, "urls")
+			assert.Equal(t, []string{"https://a.example.com", "plain"}, urls.AsStringSlice())
+			count, _ := attrValue(span, "count")
+			assert.Equal(t, int64(3), count.AsInt64())
+		})
+	}
+}
+
+//nolint:paralleltest // Init sets the global tracer provider and propagator.
+func TestRedaction_URLInTextsOfAnySpan(t *testing.T) {
+	t.Setenv("KBC_OTEL_REDACTION", "")
+
+	for _, kind := range []trace.SpanKind{trace.SpanKindClient, trace.SpanKindServer, trace.SpanKindInternal} {
+		t.Run(kind.String(), func(t *testing.T) {
+			span := ended(t, kind, func(span trace.Span) {
+				err := errors.New(`Get "` + secretURL + `": connection refused`)
+				span.RecordError(err, trace.WithAttributes(attribute.String("exception.stacktrace", "at "+secretURL)))
+				span.AddEvent("retry "+secretURL, trace.WithAttributes(attribute.Int("attempt", 2)))
+				span.SetStatus(codes.Error, "failed "+secretURL)
+			})
+
+			assert.Equal(t, "failed https://api.example.com:8443", span.Status().Description)
+			require.Len(t, span.Events(), 2)
+			exception := span.Events()[0]
+			assert.Equal(t, "exception", exception.Name)
+			values := map[string]string{}
+			for _, kv := range exception.Attributes {
+				values[string(kv.Key)] = kv.Value.AsString()
+			}
+			assert.Equal(t, `Get "https://api.example.com:8443": connection refused`, values["exception.message"])
+			assert.Equal(t, "at https://api.example.com:8443", values["exception.stacktrace"])
+			assert.Equal(t, "retry https://api.example.com:8443", span.Events()[1].Name)
+			assert.Equal(t, int64(2), span.Events()[1].Attributes[0].Value.AsInt64())
+		})
+	}
+}
+
+//nolint:paralleltest // Init sets the global tracer provider and propagator.
+func TestRedaction_URLInTheNameOfAnySpan(t *testing.T) {
+	t.Setenv("KBC_OTEL_REDACTION", "")
+	tel, exporter := initRecording(t)
+
+	_, span := tel.TracerProvider().Tracer("test").Start(t.Context(), "fetch "+secretURL)
+	span.End()
+
+	spans := exporter.GetSpans().Snapshots()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "fetch https://api.example.com:8443", spans[0].Name())
+}
+
+//nolint:paralleltest // Init sets the global tracer provider and propagator.
+func TestRedaction_OffKeepsEverything(t *testing.T) {
+	t.Setenv("KBC_OTEL_REDACTION", "off")
+
+	span := ended(t, trace.SpanKindClient, func(span trace.Span) {
+		span.SetAttributes(attribute.String("url.full", secretURL))
+		span.SetStatus(codes.Error, "failed "+secretURL)
+	})
+
+	full, _ := attrValue(span, "url.full")
+	assert.Equal(t, secretURL, full.AsString())
+	assert.Equal(t, "failed "+secretURL, span.Status().Description)
+}
