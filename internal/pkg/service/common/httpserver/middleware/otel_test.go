@@ -198,7 +198,7 @@ func TestOpenTelemetryMiddleware_RedactedLocationQuery(t *testing.T) {
 			name:      "query and fragment",
 			options:   nil,
 			locations: []string{"https://idp.example.com/authorize?foo=1&state=abc&bar=2#frag?state=x"},
-			expected:  "https://idp.example.com/authorize?foo=1&state=[redacted]&bar=2#frag?state=x",
+			expected:  "https://idp.example.com/authorize?foo=1&state=[redacted]&bar=2#frag?state=[redacted]",
 		},
 		{
 			name:      "valueless param",
