@@ -120,20 +120,18 @@ func secretQuery() string {
 	return q.String()
 }
 
-func TestSecretQueryNotInServerSpans(t *testing.T) {
-	t.Parallel()
-	env := startRefreshEnv(t)
+func TestSecretQueryNotInServerSpans(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	env, recorder := startTracedRefreshEnv(t)
 
 	env.get(oidcHost, "/_proxy/assets/styles.css?"+secretQuery(), nil, nil)
 
-	spans := env.serverSpans("Name:http.server.request")
+	spans := exportedSpans(t, recorder, "foo=visible")
 	for key, value := range secretQueryValues {
 		assert.NotContains(t, spans, value, key)
 	}
 	assert.Contains(t, spans, "foo=visible", "other query values are still recorded")
 }
 
-func TestSecretQueryNotInRefererSpans(t *testing.T) {
 func TestSecretQueryNotInRefererSpans(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
 	env, recorder := startTracedRefreshEnv(t)
 
