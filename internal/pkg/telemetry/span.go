@@ -42,7 +42,7 @@ func (s *span) End(errPtr *error, opts ...trace.SpanEndOption) {
 }
 
 func errorEventOptions(err error) []trace.EventOption {
-	v, ok := err.(stackTracer) //nolint:errorlint
+	v, ok := err.(stackTracer) //nolint:errorlint // the stack of this error only, not of a wrapped one
 	if !ok {
 		return nil
 	}

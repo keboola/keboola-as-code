@@ -34,6 +34,7 @@ func TestOAuthCallbackQueryNotInSpans(t *testing.T) {
 	spans := env.serverSpans("Name:http.server.request")
 	assert.NotContains(t, spans, code)
 	assert.NotContains(t, spans, state)
+	assert.Contains(t, spans, "foo=visible")
 }
 
 func TestOAuthRedirectStateNotInSpans(t *testing.T) {
@@ -102,6 +103,19 @@ func secretQuery() string {
 	}
 	q.WriteString("foo=visible")
 	return q.String()
+}
+
+func TestSecretQueryNotInServerSpans(t *testing.T) {
+	t.Parallel()
+	env := startRefreshEnv(t)
+
+	env.get(oidcHost, "/_proxy/assets/styles.css?"+secretQuery(), nil, nil)
+
+	spans := env.serverSpans("Name:http.server.request")
+	for key, value := range secretQueryValues {
+		assert.NotContains(t, spans, value, key)
+	}
+	assert.Contains(t, spans, "foo=visible", "other query values are still recorded")
 }
 
 func TestSecretQueryNotInRefererSpans(t *testing.T) {
