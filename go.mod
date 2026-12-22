@@ -422,5 +422,3 @@ tool (
 	gotest.tools/gotestsum
 	mvdan.cc/gofumpt
 )
-
-replace github.com/keboola/go-opentelemetry => ./third_party/go-opentelemetry

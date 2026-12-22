@@ -13,7 +13,6 @@ COPY scripts scripts
 
 COPY go.mod go.mod
 COPY go.sum go.sum
-COPY third_party/go-opentelemetry third_party/go-opentelemetry
 RUN go mod download
 
 COPY . .

@@ -603,6 +603,8 @@ github.com/keboola/go-mockoidc v0.0.0-20240405064136-5229d2b53db6 h1:HcvX1VQkiav
 github.com/keboola/go-mockoidc v0.0.0-20240405064136-5229d2b53db6/go.mod h1:eDjgYHYDJbPLBLsyZ6qRaugP0mX8vePOhZ5id1fdzJw=
 github.com/keboola/go-oauth2-proxy/v7 v7.15.3-0.20261123085343-0153c4e44909 h1:gHstP0OF9uFfCJF/QnJo8YTgghah7FH6lDcZ+8UcCgg=
 github.com/keboola/go-oauth2-proxy/v7 v7.15.3-0.20261123085343-0153c4e44909/go.mod h1:1dPWgxWJbPKsUUTvk7JDqNYM9gDifgf/5qfKy25BYCM=
+github.com/keboola/go-opentelemetry v0.1.0 h1:axG63pwcLE8VHQjX8fxh72LLzRUPOS0oXJYQH7ZtrEU=
+github.com/keboola/go-opentelemetry v0.1.0/go.mod h1:9pW99vi3bRQ8xwnu4I8k+goowO2PIL6scsIZNWRXBCM=
 github.com/keboola/go-utils v1.5.0 h1:3SSy59GIJ4F+pOBWe46q837b2mBQV9ESsJgFzJAi9xs=
 github.com/keboola/go-utils v1.5.0/go.mod h1:bnYV65QDJvIsmWc0UTbYCvPvodoekjmn+i3Nuo1vcWM=
 github.com/keboola/keboola-sdk-go/v2 v2.27.0 h1:8oN/eiSi+38O+3Ur9ZcJd0WxIal3lDyy17WR8VT7Npg=
