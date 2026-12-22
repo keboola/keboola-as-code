@@ -163,7 +163,8 @@ handler := telhttp.Handler(mux, telhttp.WithExcludedPaths("/health-check"))
 
 - `WithExcludedPaths` makes no span for the exact paths.
 - `WithPublicEndpoint` is for a service that takes requests from the internet. A trace id from the caller is not
-  trusted: the span is a new root and links to the span of the caller.
+  trusted: the span is a new root and links to the span of the caller. With `OTEL_SDK_DISABLED=true` there is no span,
+  and the ids of the caller are dropped.
 - A panic of the handler sets the status ERROR, and the panic goes on.
 
 For another router, call `telhttp.SetRoute` after the routing. It names the SERVER span `METHOD route` and sets
@@ -175,6 +176,10 @@ telhttp.SetRoute(r.Context(), "/items/{id}")
 
 `telhttp.Transport` makes a CLIENT span for every request and sends the trace headers. A request without a parent span
 makes no span and sends no headers. It has the type of `rest.Config.WrapTransport` of client-go.
+
+Trace headers that a request already has, such as those of a forwarded request, do not leave: `traceparent`,
+`tracestate`, `b3` and `x-b3-*`. With `OTEL_PROPAGATORS=none` the headers of the request stay as they are. Headers of
+other tracing systems, such as `x-datadog-*`, always stay.
 
 ```go
 client := &http.Client{Transport: telhttp.Transport(nil)}
@@ -201,6 +206,10 @@ client := &http.Client{Transport: telhttp.Transport(nil)}
 - In the name, the status description, the events, the links and every other string value of a span, a URL is cut to
   `scheme://host:port`. A URL in quotes, as Go prints the URL of a failed request, ends at the closing quote. Known
   limit: a quoted URL that holds a bare quote character ends at that quote, and the text after it is not cut.
+- Known limits of the redaction:
+  - User info of a URL without a scheme, such as `//user:pw@host`, stays.
+  - A key is not split at `.`, a space or `+`, so `pass.word`, `auth.code` and `session.id` are not secret keys.
+  - `;` does not separate query pairs, so in `a=1;token=x` the only key is `a`.
 - `KBC_OTEL_REDACTION=off` (also `false`, `0`, `no`) switches the redaction off. Any other value keeps it on.
 
 ## Metrics
@@ -294,7 +303,7 @@ need OpenTelemetry 1.48 or older, so they work with this module. The code of thi
 
 | Library | Package | How |
 |---|---|---|
-| pgx | `github.com/exaring/otelpgx` v0.14.0 | `cfg.ConnConfig.Tracer = otelpgx.NewTracer()` before `pgxpool.NewWithConfig` |
+| pgx | `github.com/exaring/otelpgx` v0.11.1 | `cfg.ConnConfig.Tracer = otelpgx.NewTracer()` before `pgxpool.NewWithConfig` |
 | gRPC | `go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc` v0.73.0 | `grpc.WithStatsHandler(otelgrpc.NewClientHandler())` and `grpc.StatsHandler(otelgrpc.NewServerHandler())` |
 | Redis | `github.com/redis/go-redis/extra/redisotel/v9` v9.24.1 | `redisotel.InstrumentTracing(client)` |
 | zap | | Add `trace_id` and `span_id` from `telemetry.TraceIDs(ctx)` to the fields. |

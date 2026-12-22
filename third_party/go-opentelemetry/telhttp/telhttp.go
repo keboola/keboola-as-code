@@ -3,12 +3,14 @@ package telhttp
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
@@ -61,13 +63,28 @@ func Handler(h http.Handler, opts ...Option) http.Handler {
 		otelOpts = append(otelOpts, otelhttp.WithPublicEndpointFn(func(*http.Request) bool { return true }))
 	}
 
-	instrumented := otelhttp.NewHandler(markPanic(trackRoute(h)), "server", otelOpts...)
+	h = markPanic(trackRoute(h))
+	if cfg.public {
+		h = dropRemoteContext(h)
+	}
+	instrumented := otelhttp.NewHandler(h, "server", otelOpts...)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		state := &routeState{outerPattern: r.Pattern}
 		r = r.WithContext(context.WithValue(r.Context(), routeKey{}, state))
 		r.Pattern = ""
 		instrumented.ServeHTTP(w, r)
+	})
+}
+
+// dropRemoteContext clears the ids of the caller that are still in the context. That happens only when no span is made,
+// as with a disabled SDK.
+func dropRemoteContext(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if trace.SpanContextFromContext(r.Context()).IsRemote() {
+			r = r.WithContext(trace.ContextWithSpanContext(r.Context(), trace.SpanContext{}))
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -164,10 +181,32 @@ func SetRoute(ctx context.Context, route string) {
 }
 
 // Transport makes a CLIENT span for every request and sends the trace headers of the global propagator. A request
-// without a parent span makes no span and sends no trace headers. The transport makes no HTTP metrics. A nil base
-// means http.DefaultTransport.
+// without a parent span makes no span and sends no trace headers. Trace headers that the request already has, such as
+// those of a forwarded request, do not leave: traceparent, tracestate, b3 and x-b3-*. With OTEL_PROPAGATORS=none the
+// headers of the request stay as they are. The transport makes no HTTP metrics. A nil base means
+// http.DefaultTransport.
 //
 // It has the type of client-go rest.Config.WrapTransport. Use it for a client that has no tracing of its own.
 func Transport(base http.RoundTripper) http.RoundTripper {
-	return otelhttp.NewTransport(base, otelhttp.WithMeterProvider(metricnoop.NewMeterProvider()))
+	return dropTraceHeaders{otelhttp.NewTransport(base, otelhttp.WithMeterProvider(metricnoop.NewMeterProvider()))}
+}
+
+type dropTraceHeaders struct{ next http.RoundTripper }
+
+func (t dropTraceHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
+	if len(otel.GetTextMapPropagator().Fields()) > 0 {
+		r = r.Clone(r.Context())
+		maps.DeleteFunc(r.Header, func(name string, _ []string) bool { return isTraceHeader(name) })
+	}
+
+	return t.next.RoundTrip(r)
+}
+
+func isTraceHeader(name string) bool {
+	switch name = strings.ToLower(name); name {
+	case "traceparent", "tracestate", "b3":
+		return true
+	default:
+		return strings.HasPrefix(name, "x-b3-")
+	}
 }
