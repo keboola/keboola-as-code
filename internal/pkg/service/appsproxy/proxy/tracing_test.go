@@ -13,6 +13,7 @@ import (
 	"github.com/keboola/go-opentelemetry/teltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -84,6 +85,33 @@ func newTracedProxy(t *testing.T, upstream *url.URL) (http.Handler, *teltest.Rec
 
 	// The recorder sets the global providers, so these tests must not run in parallel.
 	tel, recorder := teltest.NewRecorder(t, kbotel.WithSpanProcessor(telemetry.NewContextAttributesProcessor()))
+	handler, mocked := newProxyWithTracerProvider(t, upstream, tel.TracerProvider())
+	return handler, recorder, mocked
+}
+
+// newUntracedProxy starts the proxy handler as with OTEL_SDK_DISABLED=true in production.
+func newUntracedProxy(t *testing.T, upstream *url.URL) (http.Handler, proxyDependencies.Mocked) {
+	t.Helper()
+
+	for _, name := range []string{"OTEL_TRACES_SAMPLER", "OTEL_PROPAGATORS", "KBC_OTEL_REDACTION"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+
+	tracerProvider, meterProvider, propagator := otel.GetTracerProvider(), otel.GetMeterProvider(), otel.GetTextMapPropagator()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(tracerProvider)
+		otel.SetMeterProvider(meterProvider)
+		otel.SetTextMapPropagator(propagator)
+	})
+	tel, err := kbotel.Init(t.Context())
+	require.NoError(t, err)
+
+	return newProxyWithTracerProvider(t, upstream, tel.TracerProvider())
+}
+
+func newProxyWithTracerProvider(t *testing.T, upstream *url.URL, tracerProvider trace.TracerProvider) (http.Handler, proxyDependencies.Mocked) {
+	t.Helper()
 
 	ctx := t.Context()
 	pm := osAssignedPorts{}
@@ -113,12 +141,12 @@ func newTracedProxy(t *testing.T, upstream *url.URL) (http.Handler, *teltest.Rec
 		t, ctx, cfg,
 		makeDefaultK8sObjects(apps, upstream.String()),
 		dependencies.WithRealHTTPClient(),
-		dependencies.WithTelemetry(telemetry.NewForTestWithTracerProvider(t, tel.TracerProvider())),
+		dependencies.WithTelemetry(telemetry.NewForTestWithTracerProvider(t, tracerProvider)),
 		dependencies.WithDebugLogger(log.NewDebugLogger(log.WithTraceIDs())),
 	)
 	registerDefaultK8sApps(t, d.AppStateWatcher())
 
-	return proxy.NewHandler(ctx, d), recorder, mocked
+	return proxy.NewHandler(ctx, d), mocked
 }
 
 func serve(t *testing.T, handler http.Handler, target string, header http.Header) *httptest.ResponseRecorder {
@@ -448,6 +476,91 @@ func TestTracing_ServerSpanIsNamedAfterRoute(t *testing.T) { //nolint:parallelte
 			assert.Equal(t, "GET "+tc.route, roots[0].Name())
 			assert.Contains(t, roots[0].Attributes(), attribute.String("http.route", tc.route))
 			assert.NotContains(t, roots[0].Name(), "secret-user-4711")
+		})
+	}
+}
+
+const (
+	w3cTrace     = "11111111111111111111111111111111"
+	b3Trace      = "22222222222222222222222222222222"
+	b3MultiTrace = "33333333333333333333333333333333"
+	w3cSpan      = "4444444444444444"
+	b3Span       = "5555555555555555"
+	b3MultiSpan  = "6666666666666666"
+	b3Parent     = "7777777777777777"
+)
+
+func callerTraceHeaders() map[string]http.Header {
+	w3c := http.Header{}
+	w3c.Set("traceparent", "00-"+w3cTrace+"-"+w3cSpan+"-01")
+	w3c.Set("tracestate", "vendor=caller-state")
+	single := http.Header{}
+	single.Set("b3", b3Trace+"-"+b3Span+"-1-"+b3Parent)
+	multi := http.Header{}
+	multi.Set("X-B3-TraceId", b3MultiTrace)
+	multi.Set("X-B3-SpanId", b3MultiSpan)
+	multi.Set("X-B3-ParentSpanId", b3Parent)
+	multi.Set("X-B3-Sampled", "1")
+	multi.Set("X-B3-Flags", "1")
+	all := http.Header{}
+	for _, h := range []http.Header{w3c, single, multi} {
+		maps.Copy(all, h)
+	}
+	return map[string]http.Header{"w3c": w3c, "b3 single": single, "b3 multi": multi, "all": all}
+}
+
+func assertNoCallerTrace(t *testing.T, sent http.Header, logs string) {
+	t.Helper()
+	for _, id := range []string{w3cTrace, b3Trace, b3MultiTrace, w3cSpan, b3Span, b3MultiSpan, b3Parent, "caller-state"} {
+		for name, values := range sent {
+			assert.NotContainsf(t, strings.Join(values, ","), id, "the upstream app got a value of the caller in %s", name)
+		}
+		assert.NotContains(t, logs, id, "a log message has a value of the caller")
+	}
+	assert.Contains(t, logs, "req 200", "there is no access log to check")
+}
+
+func TestTracing_UpstreamGetsOnlyTraceOfProxy(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	for name, header := range callerTraceHeaders() { //nolint:paralleltest // the recorder sets the global providers
+		t.Run(name, func(t *testing.T) {
+			upstreamApp := startUpstreamApp(t)
+			upstream, err := url.Parse(upstreamApp.URL)
+			require.NoError(t, err)
+			handler, recorder, mocked := newTracedProxy(t, upstream)
+
+			require.Equal(t, http.StatusOK, serve(t, handler, "https://public-123.hub.keboola.local/path", header).Code)
+
+			clients := clientSpans(recorder, upstream)
+			require.Len(t, clients, 1)
+			traceID := clients[0].SpanContext().TraceID().String()
+			spanID := clients[0].SpanContext().SpanID().String()
+			sent := upstreamApp.lastHeader(t)
+			assert.Equal(t, "00-"+traceID+"-"+spanID+"-01", sent.Get("traceparent"))
+			assert.Equal(t, traceID, sent.Get("X-B3-TraceId"))
+			assert.Equal(t, spanID, sent.Get("X-B3-SpanId"))
+			for _, header := range []string{"b3", "tracestate", "X-B3-ParentSpanId"} {
+				assert.Emptyf(t, sent.Get(header), "the upstream app got %s", header)
+			}
+			assertNoCallerTrace(t, sent, mocked.DebugLogger().AllMessages())
+		})
+	}
+}
+
+func TestTracing_CallerTraceIsNotForwardedWithDisabledSDK(t *testing.T) { //nolint:paralleltest // the test sets the global providers
+	for name, header := range callerTraceHeaders() { //nolint:paralleltest // the test sets the global providers
+		t.Run(name, func(t *testing.T) {
+			upstreamApp := startUpstreamApp(t)
+			upstream, err := url.Parse(upstreamApp.URL)
+			require.NoError(t, err)
+			handler, mocked := newUntracedProxy(t, upstream)
+
+			require.Equal(t, http.StatusOK, serve(t, handler, "https://public-123.hub.keboola.local/path", header).Code)
+
+			sent := upstreamApp.lastHeader(t)
+			for name := range header {
+				assert.Emptyf(t, sent.Get(name), "the upstream app got %s", name)
+			}
+			assertNoCallerTrace(t, sent, mocked.DebugLogger().AllMessages())
 		})
 	}
 }
