@@ -12,8 +12,8 @@ type Config struct {
 	accessLogFilters    []FilterFn
 	tracingFilters      []FilterFn
 	redactedRouteParams map[string]struct{}
-	redactedQueryParams map[string]struct{}
 	redactedHeaders     map[string]struct{}
+	allowedHeaders      map[string]struct{}
 }
 
 type Option func(config *Config)
@@ -58,15 +58,6 @@ func WithRedactedRouteParam(params ...string) Option {
 	}
 }
 
-// WithRedactedQueryParam defines query parameters excluded from tracing.
-func WithRedactedQueryParam(params ...string) Option {
-	return func(c *Config) {
-		for _, p := range params {
-			c.redactedQueryParams[strings.ToLower(p)] = struct{}{}
-		}
-	}
-}
-
 // WithRedactedHeader defines headers excluded from tracing.
 func WithRedactedHeader(headers ...string) Option {
 	return func(c *Config) {
@@ -76,10 +67,21 @@ func WithRedactedHeader(headers ...string) Option {
 	}
 }
 
+// WithAllowedHeaders limits the headers recorded in the span to the listed ones. Without it, all headers are recorded.
+func WithAllowedHeaders(headers ...string) Option {
+	return func(c *Config) {
+		if c.allowedHeaders == nil {
+			c.allowedHeaders = make(map[string]struct{}, len(headers))
+		}
+		for _, h := range headers {
+			c.allowedHeaders[strings.ToLower(h)] = struct{}{}
+		}
+	}
+}
+
 func NewConfig(opts ...Option) Config {
 	cfg := Config{
 		redactedRouteParams: make(map[string]struct{}),
-		redactedQueryParams: make(map[string]struct{}),
 		redactedHeaders: map[string]struct{}{
 			"authorization":       {},
 			"www-authenticate":    {},
@@ -93,13 +95,4 @@ func NewConfig(opts ...Option) Config {
 		o(&cfg)
 	}
 	return cfg
-}
-
-// SecretQueryParams returns the names of query parameters with secret values, for WithRedactedQueryParam.
-func SecretQueryParams() []string {
-	return []string{
-		"access_token", "api_key", "apikey", "auth", "authorization", "client_secret", "code", "code_verifier",
-		"credential", "device_code", "id_token", "jwt", "otp", "passwd", "password", "pwd", "refresh_token",
-		"secret", "sessionid", "sid", "sig", "signature", "state", "token", "user_code",
-	}
 }
