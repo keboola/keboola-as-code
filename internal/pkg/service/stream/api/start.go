@@ -52,6 +52,8 @@ func NewServer(ctx context.Context, d dependencies.APIScope, cfg config.Config) 
 			}),
 		},
 		BeforeLoggerMiddlewares: []middleware.Middleware{
+			// First: the middlewares below move and verify the credential headers.
+			refuseWorkloadTokens(d.Logger()),
 			// Accept a programmatic token sent as `Authorization: Bearer <token>` by
 			// promoting it into the storage-token header before anything reads it.
 			middleware.BearerToken(StorageTokenHeader),

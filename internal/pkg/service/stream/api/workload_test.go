@@ -1,0 +1,101 @@
+package api
+
+import (
+	"encoding/base64"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jarcoal/httpmock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver/middleware"
+	streamDeps "github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+)
+
+// unsignedJWT is a synthetic token: only its subject matters to the service.
+func unsignedJWT(subject string) string {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"` + subject + `"}`))
+	return "eyJhbGciOiJub25lIn0." + payload + ".signature"
+}
+
+// A Kubernetes workload token is refused before anything reads the credential headers, so it is never sent on. Other
+// credentials reach the Storage API as before.
+func TestStreamServer_WorkloadTokens(t *testing.T) {
+	t.Parallel()
+
+	workload := unsignedJWT("system:serviceaccount:namespace:name")
+	const refusedCode = `"error": "auth.podIdentityRefused"`
+	const invalidHeader = `"error": "stream.api.invalidStorageApiToken"`
+
+	const storage, authorization = "X-StorageApi-Token", "Authorization"
+
+	cases := map[string]struct {
+		headers map[string]string
+		status  int
+		body    string
+		passed  bool
+	}{
+		"storage header":              {map[string]string{storage: workload}, 403, refusedCode, false},
+		"storage header, bearer":      {map[string]string{storage: "Bearer " + workload}, 403, refusedCode, false},
+		"storage header, extra words": {map[string]string{storage: "x Bearer " + workload}, 403, refusedCode, false},
+		"authorization":               {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
+		"authorization, no scheme":    {map[string]string{authorization: workload}, 403, refusedCode, false},
+		"next to a storage token": {
+			map[string]string{storage: "123-456-abc", authorization: "Bearer " + workload}, 403, refusedCode, false,
+		},
+		"three words":   {map[string]string{storage: "x Bearer abc"}, 401, invalidHeader, false},
+		"other scheme":  {map[string]string{storage: "x abc"}, 401, invalidHeader, false},
+		"storage token": {map[string]string{storage: "123-456-abc"}, 401, "", true},
+		"OAuth token":   {map[string]string{storage: "Bearer " + unsignedJWT("42")}, 401, "", true},
+		// A programmatic token takes its own path, which answers 400 on a server with no identity of its own.
+		"session token":         {map[string]string{authorization: "Bearer kbc_at_secret"}, 400, "", false},
+		"personal access token": {map[string]string{storage: "Bearer kbc_pat_secret"}, 400, "", false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			apiScp, mock := streamDeps.NewMockedAPIScope(t, t.Context())
+			var verifications atomic.Int32
+			mock.MockedHTTPTransport().RegisterResponder(
+				http.MethodGet, "https://connection.keboola.local/v2/storage/tokens/verify",
+				func(*http.Request) (*http.Response, error) {
+					verifications.Add(1)
+					return httpmock.NewStringResponse(http.StatusUnauthorized, `{}`), nil
+				},
+			)
+			ts := httptest.NewServer(NewServer(t.Context(), apiScp, mock.TestConfig()).Handler)
+			t.Cleanup(ts.Close)
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/v1/branches/default/sources", nil)
+			require.NoError(t, err)
+			for header, value := range tc.headers {
+				req.Header.Set(header, value)
+			}
+			req.Header.Set(middleware.ProjectIDHeader, "123")
+			resp, err := ts.Client().Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			assert.NotContains(t, string(body), workload)
+			assert.Equal(t, tc.passed, verifications.Load() > 0)
+			// The mocked Storage API refuses every credential which reaches it, hence 401 where one passes.
+			if !tc.passed {
+				assert.Equal(t, tc.status, resp.StatusCode, string(body))
+			}
+			assert.Contains(t, string(body), tc.body)
+			if tc.body != refusedCode {
+				assert.NotContains(t, string(body), refusedCode)
+			}
+			if tc.body != invalidHeader {
+				assert.NotContains(t, string(body), invalidHeader)
+			}
+		})
+	}
+}
