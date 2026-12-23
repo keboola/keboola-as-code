@@ -8,12 +8,10 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/request"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/keboola/keboola-as-code/internal/pkg/log"
-	"github.com/keboola/keboola-as-code/internal/pkg/service/common/servicectx"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
-	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/datadog"
 )
 
 func TestNew_InjectsW3CAndB3Headers(t *testing.T) {
@@ -21,7 +19,7 @@ func TestNew_InjectsW3CAndB3Headers(t *testing.T) {
 
 	tel, err := telemetry.New(
 		func() (trace.TracerProvider, error) {
-			return datadog.NewTracerProvider(log.NewDebugLogger(), servicectx.NewForTest(t)), nil
+			return sdktrace.NewTracerProvider(), nil
 		},
 		nil,
 	)
@@ -38,8 +36,7 @@ func TestNew_InjectsW3CAndB3Headers(t *testing.T) {
 	_, _, err = request.NewHTTPRequest(cl).WithGet(server.URL).Send(t.Context())
 	require.NoError(t, err)
 
-	assert.Regexp(t, `^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$`, got.Get("Traceparent"))
-	assert.Regexp(t, `^dd=s:`, got.Get("Tracestate"))
+	assert.Regexp(t, `^00-[0-9a-f]{32}-[0-9a-f]{16}-01$`, got.Get("Traceparent"))
 	assert.NotEmpty(t, got.Get("X-B3-Traceid"))
 	assert.NotEmpty(t, got.Get("X-B3-Spanid"))
 }

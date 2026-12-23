@@ -11,7 +11,6 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/source"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage"
-	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/datadog"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/metric/prometheus"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/pprof"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
@@ -29,7 +28,6 @@ type Config struct {
 	Hostname               string              `configKey:"hostname" configUsage:"Hostname for communication between nodes." validate:"required"`
 	StorageAPIHost         string              `configKey:"storageApiHost" configUsage:"Storage API host." validate:"required,hostname"`
 	PProf                  pprof.Config        `configKey:"pprof"`
-	Datadog                datadog.Config      `configKey:"datadog"`
 	Etcd                   etcdclient.Config   `configKey:"etcd"`
 	Metrics                prometheus.Config   `configKey:"metrics"`
 	API                    API                 `configKey:"api"`
@@ -73,7 +71,6 @@ func New() Config {
 		NodeID:          "",
 		StorageAPIHost:  "",
 		PProf:           pprof.NewConfig(),
-		Datadog:         datadog.NewConfig(),
 		Etcd:            etcdclient.NewConfig(),
 		Metrics:         prometheus.NewConfig(),
 		API: API{

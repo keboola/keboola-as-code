@@ -14,7 +14,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	serviceerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver/middleware"
-	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/datadog"
+	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
@@ -121,7 +121,7 @@ func logError(ctx context.Context, err error, response *serviceerrors.Unexpected
 	}
 
 	// Attributes
-	attrs := datadog.ErrorAttrs(err)
+	attrs := telemetry.ErrorAttrs(err)
 	if response.ExceptionID != nil {
 		attrs = append(attrs, attribute.String("exceptionId", *response.ExceptionID))
 	}
