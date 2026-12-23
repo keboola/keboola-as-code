@@ -46,24 +46,6 @@ pprof:
     enabled: false
     # Listen address of the PProf HTTP server. Validation rules: required,hostname_port
     listen: 0.0.0.0:4000
-datadog:
-    # Enable DataDog integration.
-    enabled: true
-    # Enable DataDog debug messages.
-    debug: false
-    profiler:
-        # Enable DataDog profiler. Don't use in the production.
-        enabled: false
-        # Enable CPU profile.
-        cpu: true
-        # Enable memory profile.
-        memory: true
-        # Enable block profile, may have big overhead.
-        block: false
-        # Enable mutex profile, may have big overhead.
-        mutex: false
-        # Enable Goroutine profile, may have big overhead.
-        goroutine: false
 etcd:
     # Etcd endpoint. Validation rules: required
     endpoint: ""

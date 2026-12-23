@@ -6,8 +6,9 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
-	"github.com/DataDog/dd-trace-go/v2/profiler"
+	kbotel "github.com/keboola/go-opentelemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/bridge/opencensus"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
@@ -19,7 +20,6 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
-	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/datadog"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/metric/prometheus"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/pprof"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
@@ -36,7 +36,7 @@ func main() {
 
 func run(ctx context.Context, cfg config.Config, posArgs []string) error {
 	// Create logger
-	logger := log.NewServiceLogger(os.Stdout, cfg.DebugLog) // nolint:forbidigo
+	logger := log.NewServiceLogger(os.Stdout, cfg.DebugLog, log.WithTraceIDs()) // nolint:forbidigo
 
 	// Get list of enabled components
 	components, err := stream.ParseComponentsList(posArgs)
@@ -73,29 +73,27 @@ func run(ctx context.Context, cfg config.Config, posArgs []string) error {
 		}()
 	}
 
-	// Datadog profiler
-	if cfg.Datadog.Enabled && cfg.Datadog.Profiler.Enabled {
-		logger.Infof(ctx, "Datadog profiler enabled")
-		if err := profiler.Start(profiler.WithProfileTypes(cfg.Datadog.Profiler.ProfilerTypes()...)); err != nil {
-			return err
-		}
-		defer profiler.Stop()
+	// Setup telemetry, the spans are flushed after the other shutdown callbacks
+	otelTel, err := kbotel.Init(
+		ctx,
+		kbotel.WithSpanProcessor(telemetry.NewContextAttributesProcessor()),
+		kbotel.WithSpanProcessor(telemetry.NewStaticAttributesProcessor(attribute.String("stream.components", components.String()))),
+	)
+	if err != nil {
+		return err
 	}
+	proc.OnShutdown(func(ctx context.Context) {
+		if err := otelTel.Shutdown(ctx); err != nil {
+			logger.Errorf(ctx, "cannot flush telemetry: %s", err)
+		}
+	})
 
-	// Setup telemetry
+	// The file uploads to Storage (keboola-sdk-go transfer, go-cloud blob) still trace with OpenCensus
+	opencensus.InstallTraceBridge(opencensus.WithTracerProvider(otelTel.TracerProvider()))
+
 	tel, err := telemetry.New(
 		func() (trace.TracerProvider, error) {
-			if cfg.Datadog.Enabled {
-				return datadog.NewTracerProvider(
-					logger, proc,
-					tracer.WithGlobalTag("stream.components", components.String()),
-					tracer.WithRuntimeMetrics(),
-					tracer.WithSamplingRules(tracer.TraceSamplingRules(tracer.Rule{Rate: 1.0})),
-					tracer.WithAnalyticsRate(1.0),
-					tracer.WithDebugMode(cfg.Datadog.Debug),
-				), nil
-			}
-			return nil, nil
+			return otelTel.TracerProvider(), nil
 		},
 		func() (metric.MeterProvider, error) {
 			return prometheus.ServeMetrics(ctx, cfg.Metrics, logger, proc, ServiceName)
