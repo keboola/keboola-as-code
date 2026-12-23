@@ -65,7 +65,7 @@ func TestStreamApiE2E(t *testing.T) {
 			require.NoError(t, err)
 
 			addEnvs := env.FromMap(map[string]string{
-				"STREAM_DATADOG_ENABLED":                           "false",
+				"OTEL_SDK_DISABLED":                                "true",
 				"STREAM_NODE_ID":                                   "test-node",
 				"STREAM_HOSTNAME":                                  "test-node.localhost",
 				"STREAM_STORAGE_API_HOST":                          test.TestProject().StorageAPIHost(),

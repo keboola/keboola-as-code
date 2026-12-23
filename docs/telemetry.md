@@ -14,19 +14,19 @@ From the [telemetry.Telemetry](../internal/pkg/telemetry/telemetry.go) interface
 - `Meter() telemetry.Meter` for creating metrics.
 - `TracerProvider()` and `MeterProvider()` can be used to connect other OTEL integrations.
 
-### DataDog
+### Export
 
 CLI doesn't display the telemetry yet.
 
-Other services send OpenTelemetry spans and metrics to DataDog.
-
 #### Spans
 
-The official DataDog adapter [ddtrace/opentelemetry](https://pkg.go.dev/github.com/DataDog/dd-trace-go/v2/ddtrace/opentelemetry) is used to
-send spans.
+Services export spans over OTLP with [github.com/keboola/go-opentelemetry](https://github.com/keboola/go-opentelemetry).
+`kbotel.Init` reads the `OTEL_*` environment (endpoint, service name, resource attributes, propagators, sampler),
+which the Helm charts set. With `OTEL_SDK_DISABLED=true` no span is made, as in the E2E tests.
 
-Customizations and improvements can be found in [datadog/provider.go](../internal/pkg/telemetry/datadog/provider.go)
-and [datadog/tracer.go](../internal/pkg/telemetry/datadog/tracer.go).
+The tracer provider runs the span processors from [telemetry](../internal/pkg/telemetry):
+`NewContextAttributesProcessor` copies the `ctxattr` attributes to every span,
+`NewStaticAttributesProcessor` adds attributes of the process, such as `stream.components`.
 
 #### Metrics
 
@@ -34,6 +34,8 @@ DataDog collects metrics from targets by scraping metrics HTTP endpoint `<host>:
 
 The HTTP server with metrics is started by
 the [prometheus.ServeMetrics](../internal/pkg/telemetry/metric/prometheus/prometheus.go) function.
+
+The Go runtime metrics are sent over OTLP by `kbotel.Init`.
 
 ## HTTP Server
 

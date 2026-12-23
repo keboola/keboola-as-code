@@ -59,9 +59,6 @@ services:
       - APPS_PROXY_COOKIE_SECRET_SALT=secret
       - APPS_PROXY_SESSION_STORE_SENTINEL_ADDRS=valkey-sentinel:26379
       - APPS_PROXY_SESSION_STORE_SENTINEL_MASTER_NAME=mymaster
-      # Disable DataDog integration
-      - TEMPLATES_DATADOG_ENABLED=false
-      - STREAM_DATADOG_ENABLED=false
       - DD_AGENT_HOST=datadog
       # Etcd for unit tests
       - UNIT_ETCD_ENABLED=true

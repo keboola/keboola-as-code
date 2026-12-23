@@ -131,7 +131,6 @@ jobs:
             PATH="$PATH" \
             GOFLAGS="$GOFLAGS" \
             APPDATA="$APPDATA" \
-            DATADOG_ENABLED="false" \
             UNIT_ETCD_ENABLED="$UNIT_ETCD_ENABLED" \
             UNIT_ETCD_ENDPOINT="etcd:2379" \
             UNIT_ETCD_USERNAME="root" \
