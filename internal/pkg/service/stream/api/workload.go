@@ -127,7 +127,8 @@ func isWorkloadToken(value string) bool {
 }
 
 func isServiceAccountClaims(part string) bool {
-	payload, err := base64.RawURLEncoding.DecodeString(part)
+	// A JWT has no padding, a value which has it is the same token all the same.
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(part, "="))
 	if err != nil {
 		return false
 	}

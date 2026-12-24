@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -46,10 +47,12 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"authorization, two values": {
 			map[string]string{authorization: "Bearer " + workload + "," + workload}, 403, refusedCode, false,
 		},
-		"authorization, a fourth part": {map[string]string{authorization: "Bearer " + workload + ".x"}, 403, refusedCode, false},
-		"storage header, extra words":  {map[string]string{storage: "x Bearer " + workload}, 403, refusedCode, false},
-		"authorization":                {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
-		"authorization, no scheme":     {map[string]string{authorization: workload}, 403, refusedCode, false},
+		"authorization, a fourth part":  {map[string]string{authorization: "Bearer " + workload + ".x"}, 403, refusedCode, false},
+		"storage header, padded claims": {map[string]string{storage: padded(workload)}, 403, refusedCode, false},
+		"authorization, padded claims":  {map[string]string{authorization: "Bearer " + padded(workload)}, 403, refusedCode, false},
+		"storage header, extra words":   {map[string]string{storage: "x Bearer " + workload}, 403, refusedCode, false},
+		"authorization":                 {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
+		"authorization, no scheme":      {map[string]string{authorization: workload}, 403, refusedCode, false},
 		"next to a storage token": {
 			map[string]string{storage: "123-456-abc", authorization: "Bearer " + workload}, 401, "", true,
 		},
@@ -141,7 +144,7 @@ func TestStreamServer_WorkloadTokensOnPublicRoutes(t *testing.T) {
 		return resp.StatusCode, string(body)
 	}
 
-	for _, path := range []string{"/", "/v1", "/health-check", "/v1/documentation/openapi.json"} {
+	for _, path := range []string{"/", "/v1", "/health-check", "/v1/documentation", "/v1/documentation/openapi.json"} {
 		want, _ := get(path, nil)
 		require.Less(t, want, http.StatusBadRequest, path)
 		for _, headers := range []map[string]string{
@@ -159,4 +162,11 @@ func TestStreamServer_WorkloadTokensOnPublicRoutes(t *testing.T) {
 		status, body := get(path, map[string]string{StorageTokenHeader: "x Bearer abc"})
 		assert.Equal(t, http.StatusOK, status, "%s: %s", path, body)
 	}
+}
+
+// padded adds base64 padding to the claims of a JWT, to two characters where none is missing.
+func padded(jwt string) string {
+	parts := strings.Split(jwt, ".")
+	parts[1] += strings.Repeat("=", 4-len(parts[1])%4)
+	return strings.Join(parts, ".")
 }
