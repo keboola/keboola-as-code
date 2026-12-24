@@ -32,15 +32,22 @@ func (a authzAnswer) RoundTrip(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-// A person with custom roles only whom Connection denies gets 403 on a route of a branch before Stream reads or records
-// the branch. The scope which gives the logs their project is built for them too.
+// A caller whom Connection denies a change gets 403 on a route of a branch before Stream reads or records the branch,
+// with custom roles only and with a master token alike. The scope which gives the logs their project is built too.
 func TestStreamServer_CustomRolesDeniedBeforeTheBranch(t *testing.T) {
 	t.Parallel()
 
 	identity := filepath.Join(t.TempDir(), "identity")
 	require.NoError(t, os.WriteFile(identity, []byte("identity"), 0o600))
 
-	for _, decision := range []string{"deny", "allow"} {
+	custom := keboola.Token{ID: "token-custom", IsCustomRoleToken: true}
+	guest := keboola.Token{ID: "token-guest", IsMaster: true, Admin: &keboola.TokenAdmin{Role: "guest"}}
+	for _, tc := range []struct {
+		token    keboola.Token
+		decision string
+	}{{custom, "deny"}, {custom, "allow"}, {guest, "deny"}, {guest, "allow"}} {
+		decision, detail := tc.decision, tc.token
+		detail.Owner = keboola.TokenOwner{ID: 123, Features: keboola.Features{"authz-compatible"}}
 		apiScp, mock := streamDeps.NewMockedAPIScopeWithConfig(t, t.Context(), func(c *config.Config) {
 			c.API.KubernetesTokenPath = identity
 			c.API.AuthzCheck.Enabled = true
@@ -50,11 +57,7 @@ func TestStreamServer_CustomRolesDeniedBeforeTheBranch(t *testing.T) {
 		var branchReads atomic.Int32
 		mock.MockedHTTPTransport().RegisterResponder(
 			http.MethodGet, "https://connection.keboola.local/v2/storage/tokens/verify",
-			httpmock.NewJsonResponderOrPanic(http.StatusOK, keboola.Token{
-				ID:                "token-custom",
-				IsCustomRoleToken: true,
-				Owner:             keboola.TokenOwner{ID: 123, Features: keboola.Features{"authz-compatible"}},
-			}),
+			httpmock.NewJsonResponderOrPanic(http.StatusOK, detail),
 		)
 		mock.MockedHTTPTransport().RegisterResponder(
 			http.MethodGet, `=~/v2/storage/dev-branches`,

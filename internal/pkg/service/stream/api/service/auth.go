@@ -30,10 +30,10 @@ func requiresStorageTokenExchange(method string) bool {
 	// programmatic token may be passed on as a bearer there.
 	case "AggregationSources",
 		"ApiRootIndex", "ApiVersionIndex", "HealthCheck",
-		methodCreateSource, "UpdateSource", "ListSources", "ListDeletedSources",
+		methodCreateSource, methodUpdateSource, "ListSources", "ListDeletedSources",
 		"GetSource", "GetSourceSettings", "UpdateSourceSettings", "TestSource",
 		"SourceStatisticsClear", "RotateSourceSecret",
-		"ListSourceVersions", "SourceVersionDetail", "RollbackSourceVersion",
+		"ListSourceVersions", "SourceVersionDetail", methodRollbackSourceVersion,
 		"GetSink", "GetSinkSettings", "ListSinks", "ListDeletedSinks",
 		"SinkStatisticsTotal", "SinkStatisticsFiles", "SinkStatisticsClear",
 		"ListSinkVersions", "SinkVersionDetail",
@@ -77,11 +77,11 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 			pubReqScp.Request(), token.ProjectID(), tokenStr, pubReqScp.AuthzTrustedProxies(),
 		))
 		if pubReqScp.AuthzCheckEnabled() {
-			if err := s.admit(ctx, pubReqScp, token, method); err != nil {
+			granted, err := s.admit(ctx, pubReqScp, token, method)
+			if err != nil {
 				return nil, err
 			}
-			// admit has asked for every request of a limited token it lets through.
-			if !token.IsMaster {
+			if granted {
 				ctx = context.WithValue(ctx, authorizedCtxKey{}, true)
 			}
 		}

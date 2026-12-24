@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jarcoal/httpmock"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
@@ -26,6 +27,7 @@ import (
 	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
 // fakeAuthz answers the authorization check.
@@ -270,7 +272,7 @@ func TestAuthorizeWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			svc, ctx, err := authenticate(t, tc.enabled, tc.connection, tc.token, "CreateSource")
+			svc, ctx, err := authenticate(t, tc.enabled, tc.connection, tc.token, "GetSource")
 			require.NoError(t, err)
 			d := ctx.Value(dependencies.ProjectRequestScopeCtxKey).(dependencies.ProjectRequestScope)
 
@@ -383,13 +385,57 @@ func TestAuthorizeWrite_TheCallerLeft(t *testing.T) {
 	t.Parallel()
 
 	svc, ctx, err := authenticate(
-		t, true, answering("allow"), guestMasterToken(kbauthz.FeatureCompatible), "CreateSource",
+		t, true, answering("allow"), guestMasterToken(kbauthz.FeatureCompatible), "GetSource",
 	)
 	require.NoError(t, err)
 	d := ctx.Value(dependencies.ProjectRequestScopeCtxKey).(dependencies.ProjectRequestScope)
 
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-
+	canceled, cancel := context.WithCancelCause(ctx)
+	cancel(errors.New("the caller left"))
 	require.ErrorIs(t, svc.authorizeWrite(canceled, d), context.Canceled)
+
+	late, cancelLate := context.WithDeadlineCause(ctx, time.Unix(0, 0), errors.New("too late"))
+	defer cancelLate()
+	require.ErrorIs(t, svc.authorizeWrite(late, d), context.DeadlineExceeded)
+}
+
+// The writes are exactly the operations which call authorizeWrite, every one of them a method of the API.
+func TestIsWrite(t *testing.T) {
+	t.Parallel()
+
+	writes := make([]string, 0, len(writeHandlers()))
+	for _, h := range writeHandlers() {
+		writes = append(writes, h.name)
+	}
+	var listed []string
+	for _, method := range api.MethodNames {
+		if isWrite(method) {
+			listed = append(listed, method)
+		}
+	}
+	assert.ElementsMatch(t, writes, listed)
+}
+
+// In an enforced project a change is asked about in the authentication, also for a master token, and once only.
+func TestAPIKeyAuth_AsksAboutAChangeOnce(t *testing.T) {
+	t.Parallel()
+
+	token := guestMasterToken(kbauthz.FeatureCompatible)
+	_, _, err := authenticate(t, true, answering("deny"), token, "CreateSource")
+	assert.Equal(t, http.StatusForbidden, statusOf(t, err), "%v", err)
+
+	connection := answering("allow")
+	svc, ctx, err := authenticate(t, true, connection, token, "CreateSource")
+	require.NoError(t, err)
+	d := ctx.Value(dependencies.ProjectRequestScopeCtxKey).(dependencies.ProjectRequestScope)
+	require.NoError(t, svc.authorizeWrite(ctx, d))
+	assert.Len(t, connection.calls(), 1)
+
+	// Outside an enforced project the operation decides by the rule, as with the check switched off.
+	for _, features := range [][]string{nil, {kbauthz.FeatureShadow}} {
+		connection = answering("deny")
+		_, _, err = authenticate(t, true, connection, guestMasterToken(features...), "CreateSource")
+		require.NoError(t, err)
+		assert.Empty(t, connection.calls())
+	}
 }

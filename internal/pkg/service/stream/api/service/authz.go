@@ -14,13 +14,17 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
-// methodCreateSource is the goa method which creates a source.
-const methodCreateSource = "CreateSource"
+// Goa methods of sources which more than one classification names.
+const (
+	methodCreateSource          = "CreateSource"
+	methodUpdateSource          = "UpdateSource"
+	methodRollbackSourceVersion = "RollbackSourceVersion"
+)
 
 // featureProtectedDefaultBranch is the project feature of a protected default branch.
 const featureProtectedDefaultBranch = "protected-default-branch"
 
-// authorizedCtxKey marks a request whose right to manage sources Connection has already granted.
+// authorizedCtxKey marks a request whose right Connection has already granted, so it is not asked again.
 type authorizedCtxKey struct{}
 
 // opensToCustomRoles lists the endpoints of sources which touch no sink. It is fail-closed: every endpoint which reads
@@ -29,43 +33,68 @@ type authorizedCtxKey struct{}
 func opensToCustomRoles(method string) bool {
 	switch method {
 	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
-		"SourceVersionDetail", "GetTask", methodCreateSource, "UpdateSource", "UpdateSourceSettings",
-		"RotateSourceSecret", "RollbackSourceVersion":
+		"SourceVersionDetail", "GetTask", methodCreateSource, methodUpdateSource, "UpdateSourceSettings",
+		"RotateSourceSecret", methodRollbackSourceVersion:
 		return true
 	default:
 		return false
 	}
 }
 
-// admit applies the rule of the master token to a request whose project scope was built without it. A master token
-// passes. A person with custom roles only passes to the endpoints of sources, where Connection decides.
+// isWrite lists the endpoints which create, change or delete a source or a sink, the ones which call authorizeWrite.
+func isWrite(method string) bool {
+	switch method {
+	case methodCreateSource, methodUpdateSource, "DeleteSource", "UpdateSourceSettings", "SourceStatisticsClear",
+		"DisableSource", "EnableSource", "RotateSourceSecret", "UndeleteSource", methodRollbackSourceVersion,
+		"CreateSink", "UpdateSink", "DeleteSink", "UpdateSinkSettings", "SinkStatisticsClear", "DisableSink",
+		"EnableSink", "UndeleteSink", "RollbackSinkVersion":
+		return true
+	default:
+		return false
+	}
+}
+
+// admit applies the rule of the master token to a request whose project scope was built without it, and asks
+// Connection in an enforced project before anything of the request is read or stored, the record of its branch
+// included. A master token passes to reads, a change of it is asked here. A person with custom roles only passes to
+// the endpoints of sources, where Connection decides. It reports whether the right has been granted.
 func (s *service) admit(
 	ctx context.Context, pubReqScp dependencies.PublicRequestScope, token keboola.Token, method string,
-) error {
+) (bool, error) {
+	enforced := kbauthz.StageOf(token.Owner.Features) == kbauthz.StageEnforced
 	if token.IsMaster {
-		return nil
+		// Elsewhere the rule of the service decides, in the operation.
+		if !enforced || !isWrite(method) {
+			return false, nil
+		}
+		if err := authorize(ctx, pubReqScp, token, s.adminError); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	// Outside an enforced project there is no answer to decide with.
-	if !token.IsCustomRoleToken || kbauthz.StageOf(token.Owner.Features) != kbauthz.StageEnforced {
-		return commonDeps.MasterTokenRequiredError{}
+	if !token.IsCustomRoleToken || !enforced {
+		return false, commonDeps.MasterTokenRequiredError{}
 	}
 
 	// A new source is announced by an event, which platform telemetry reads. Connection does not take the event from
 	// custom roles in a project with a protected default branch, and Stream works there only.
 	if method == methodCreateSource && slices.Contains(token.Owner.Features, featureProtectedDefaultBranch) {
-		return svcerrors.NewForbiddenError(errors.New(
+		return false, svcerrors.NewForbiddenError(errors.New(
 			"custom roles cannot create a source in a project with a protected default branch",
 		))
 	}
 
 	if !opensToCustomRoles(method) {
-		return svcerrors.NewForbiddenError(errors.New(
+		return false, svcerrors.NewForbiddenError(errors.New(
 			"custom roles allow to manage sources only, sinks need a role in the project",
 		))
 	}
 
-	// Asked before anything of the request is read or stored, the record of its branch included.
-	return authorize(ctx, pubReqScp, token, errors.New("you are not allowed to manage sources"))
+	if err := authorize(ctx, pubReqScp, token, errors.New("you are not allowed to manage sources")); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // authorizeWrite decides whether the request may create, change or delete a source or a sink.
