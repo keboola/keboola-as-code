@@ -18,6 +18,8 @@ import (
 const (
 	methodCreateSource          = "CreateSource"
 	methodUpdateSource          = "UpdateSource"
+	methodUpdateSourceSettings  = "UpdateSourceSettings"
+	methodRotateSourceSecret    = "RotateSourceSecret"
 	methodRollbackSourceVersion = "RollbackSourceVersion"
 )
 
@@ -33,8 +35,8 @@ type authorizedCtxKey struct{}
 func opensToCustomRoles(method string) bool {
 	switch method {
 	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
-		"SourceVersionDetail", "GetTask", methodCreateSource, methodUpdateSource, "UpdateSourceSettings",
-		"RotateSourceSecret", methodRollbackSourceVersion:
+		"SourceVersionDetail", "GetTask", methodCreateSource, methodUpdateSource, methodUpdateSourceSettings,
+		methodRotateSourceSecret, methodRollbackSourceVersion:
 		return true
 	default:
 		return false
@@ -44,8 +46,8 @@ func opensToCustomRoles(method string) bool {
 // isWrite lists the endpoints which create, change or delete a source or a sink, the ones which call authorizeWrite.
 func isWrite(method string) bool {
 	switch method {
-	case methodCreateSource, methodUpdateSource, "DeleteSource", "UpdateSourceSettings", "SourceStatisticsClear",
-		"DisableSource", "EnableSource", "RotateSourceSecret", "UndeleteSource", methodRollbackSourceVersion,
+	case methodCreateSource, methodUpdateSource, "DeleteSource", methodUpdateSourceSettings, "SourceStatisticsClear",
+		"DisableSource", "EnableSource", methodRotateSourceSecret, "UndeleteSource", methodRollbackSourceVersion,
 		"CreateSink", "UpdateSink", "DeleteSink", "UpdateSinkSettings", "SinkStatisticsClear", "DisableSink",
 		"EnableSink", "UndeleteSink", "RollbackSinkVersion":
 		return true
