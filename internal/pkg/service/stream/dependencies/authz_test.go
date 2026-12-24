@@ -4,11 +4,21 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	kbauthz "github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
 func TestAuthzSubject_ClientIP(t *testing.T) {
@@ -59,4 +69,57 @@ func TestAuthzSubject_AWorkloadIdentityIsNotSent(t *testing.T) {
 // isSent reports whether the subject holds a credential. A Credential hides its value, equality reads it.
 func isSent(subject kbauthz.Subject) bool {
 	return !reflect.DeepEqual(subject.Credential, kbauthz.NewCredential(""))
+}
+
+// A comparison of a project in Shadow ends by its own timeout and is logged, and none starts after the shutdown of the
+// service.
+func TestAPIScope_AuthzCheckInShadow(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	hanging := roundTripper(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+
+	identity := filepath.Join(t.TempDir(), "identity")
+	require.NoError(t, os.WriteFile(identity, []byte("identity"), 0o600))
+	apiScp, mock := NewMockedAPIScopeWithConfig(t, t.Context(), func(c *config.Config) {
+		c.API.KubernetesTokenPath = identity
+		c.API.AuthzCheck.Enabled = true
+		c.API.AuthzCheck.TrustedProxies = []string{"10.0.0.0/8"}
+		c.API.AuthzCheck.Timeout = time.Minute
+		c.API.AuthzCheck.ShadowTimeout = 100 * time.Millisecond
+	}, commonDeps.WithMockedExchangerHTTPClient(&http.Client{Transport: hanging}))
+
+	question := kbauthz.Question{
+		ProjectFeatures: []string{kbauthz.FeatureShadow},
+		Subject: kbauthz.Subject{
+			ProjectID: 1, Credential: kbauthz.NewCredential("1-2-secret"), ClientIP: "203.0.113.7",
+		},
+		Checks: []kbauthz.Check{{Action: kbauthz.ActionStreamSourceManage}},
+		Rule:   func(kbauthz.Check) bool { return true },
+	}
+	_, err := apiScp.AuthzCheck().Decide(t.Context(), question)
+	require.NoError(t, err)
+
+	logged := func() bool {
+		return strings.Contains(mock.DebugLogger().AllMessages(),
+			"authorization check noAnswer: project=1 action=stream:source:manage rule=true")
+	}
+	assert.Eventually(t, logged, 10*time.Second, 10*time.Millisecond)
+
+	apiScp.Process().Shutdown(t.Context(), errors.New("test"))
+	apiScp.Process().WaitForShutdown()
+	_, err = apiScp.AuthzCheck().Decide(t.Context(), question)
+	require.NoError(t, err)
+	require.NoError(t, apiScp.AuthzCheck().Close(t.Context()))
+	assert.Equal(t, int32(1), calls.Load())
+}
+
+type roundTripper func(req *http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }

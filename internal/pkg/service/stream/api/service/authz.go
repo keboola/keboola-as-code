@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	kbauthz "github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
@@ -18,13 +19,16 @@ type sourceAccess int
 
 const (
 	// accessRefused is every endpoint which reads or changes a sink, its statistics included, also through its source,
-	// and every unknown one.
+	// and every unknown one. TestSource, which shows the sinks of its source, refuses in the operation.
 	accessRefused sourceAccess = iota
 	// accessRead reads sources or the task of a change. The right to manage sources is asked before it.
 	accessRead
 	// accessWrite changes a source and no sink. The operation itself asks, see authorizeWrite.
 	accessWrite
 )
+
+// featureProtectedDefaultBranch is the project feature of a protected default branch.
+const featureProtectedDefaultBranch = "protected-default-branch"
 
 // customRoleAccess is fail-closed: a method which is not listed is refused.
 func customRoleAccess(method string) sourceAccess {
@@ -50,6 +54,14 @@ func (s *service) admit(
 	// Outside an enforced project there is no answer to decide with.
 	if !token.IsCustomRoleToken || kbauthz.StageOf(token.Owner.Features) != kbauthz.StageEnforced {
 		return commonDeps.MasterTokenRequiredError{}
+	}
+
+	// A new source is announced by an event, which platform telemetry reads. Connection does not take the event from
+	// custom roles in a project with a protected default branch, and Stream works there only.
+	if method == "CreateSource" && slices.Contains(token.Owner.Features, featureProtectedDefaultBranch) {
+		return svcerrors.NewForbiddenError(errors.New(
+			"custom roles cannot create a source in a project with a protected default branch",
+		))
 	}
 
 	switch customRoleAccess(method) {

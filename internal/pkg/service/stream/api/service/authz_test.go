@@ -333,3 +333,44 @@ func TestAPIKeyAuth_CustomRolesWithProgrammaticToken(t *testing.T) {
 		}
 	}
 }
+
+// A new source is announced by an event which Connection takes from custom roles only outside a protected default
+// branch, so the source is not created where the event would be lost.
+func TestAPIKeyAuth_CustomRolesProtectedDefaultBranch(t *testing.T) {
+	t.Parallel()
+
+	token := customRoleToken(kbauthz.FeatureCompatible, "protected-default-branch")
+
+	_, _, err := authenticate(t, true, answering("allow"), token, "CreateSource")
+	assert.Equal(t, http.StatusForbidden, statusOf(t, err), "%v", err)
+
+	// What sends no event stays open.
+	for _, method := range []string{"UpdateSource", "RotateSourceSecret", "GetSource"} {
+		_, _, err = authenticate(t, true, answering("allow"), token, method)
+		require.NoError(t, err, method)
+	}
+
+	// A master token is not concerned.
+	_, _, err = authenticate(t, true, answering("allow"),
+		guestMasterToken(kbauthz.FeatureCompatible, "protected-default-branch"), "CreateSource")
+	require.NoError(t, err)
+}
+
+// An operation which touches a sink is exchanged for a Storage token. Connection is asked about the credential the
+// person sent, never about the exchanged one.
+func TestAuthorizeWrite_SendsTheReceivedProgrammaticToken(t *testing.T) {
+	t.Parallel()
+
+	const pat = "kbc_pat_secret"
+	connection := answering("allow")
+	svc, ctx, err := authenticateWith(
+		t, true, connection, guestMasterToken(kbauthz.FeatureCompatible), "CreateSink", pat,
+	)
+	require.NoError(t, err)
+	d := ctx.Value(dependencies.ProjectRequestScopeCtxKey).(dependencies.ProjectRequestScope)
+	require.Equal(t, "1-2-exchanged", d.StorageAPIToken().Token, "the request works with the exchanged token")
+
+	require.NoError(t, svc.authorizeWrite(ctx, d))
+
+	assert.Equal(t, []string{"Bearer " + pat}, connection.subjects)
+}

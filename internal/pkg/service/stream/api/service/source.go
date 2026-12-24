@@ -438,6 +438,14 @@ func (s *service) TestSource(ctx context.Context, d dependencies.SourceRequestSc
 		return nil, err
 	}
 
+	// The result shows every sink of the source. A limited token is here only for a person with custom roles, who
+	// reads no sink.
+	if token := d.StorageAPIToken(); token.IsCustomRoleToken && !token.IsMaster && len(sinks) > 0 {
+		return nil, svcerrors.NewForbiddenError(errors.New(
+			"custom roles allow to manage sources only, testing a source with sinks needs a role in the project",
+		))
+	}
+
 	// Remove X-StorageApi-Token from headers
 	req := d.Request()
 	req.Header.Del("x-storageapi-token")
