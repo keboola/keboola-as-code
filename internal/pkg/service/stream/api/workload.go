@@ -78,14 +78,22 @@ func checkCredentialHeaders(header http.Header) error {
 	return nil
 }
 
-// isWorkloadToken reports whether the value is a Kubernetes ServiceAccount token: a JWT whose subject names a
-// ServiceAccount. The signature is not checked, such a token is refused whether it is valid or not.
+// isWorkloadToken reports whether the value holds a Kubernetes ServiceAccount token: a JWT whose subject names a
+// ServiceAccount, alone or next to other parts joined by dots or commas. The signature is not checked, such a token is
+// refused whether it is valid or not.
 func isWorkloadToken(value string) bool {
-	parts := strings.Split(value, ".")
-	if len(parts) != 3 {
-		return false
+	parts := strings.Split(strings.ReplaceAll(value, ",", "."), ".")
+	// A token is three neighbouring parts, the claims are the middle one.
+	for i := 1; i+1 < len(parts); i++ {
+		if isServiceAccountClaims(strings.TrimSpace(parts[i])) {
+			return true
+		}
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	return false
+}
+
+func isServiceAccountClaims(part string) bool {
+	payload, err := base64.RawURLEncoding.DecodeString(part)
 	if err != nil {
 		return false
 	}
