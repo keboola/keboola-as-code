@@ -71,25 +71,25 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 		scopeOpts = append(scopeOpts, dependencies.AllowNonMasterToken())
 	}
 	prjReqScp, err := dependencies.NewProjectRequestScope(ctx, pubReqScp, tokenStr, scopeOpts...)
-	if err == nil {
-		token := prjReqScp.StorageAPIToken()
-		ctx = context.WithValue(ctx, dependencies.AuthzSubjectCtxKey, dependencies.AuthzSubject(
-			pubReqScp.Request(), token.ProjectID(), tokenStr, pubReqScp.AuthzTrustedProxies(),
-		))
-		if pubReqScp.AuthzCheckEnabled() {
-			granted, err := s.admit(ctx, pubReqScp, token, method)
-			if err != nil {
-				return nil, err
-			}
-			if granted {
-				ctx = context.WithValue(ctx, authorizedCtxKey{}, true)
-			}
-		}
-		ctx = context.WithValue(ctx, dependencies.ProjectRequestScopeCtxKey, prjReqScp)
-		ctx = context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, prjReqScp.KeboolaProjectAPI())
-	} else {
+	if err != nil {
 		return nil, err
 	}
+
+	token := prjReqScp.StorageAPIToken()
+	ctx = context.WithValue(ctx, dependencies.AuthzSubjectCtxKey, dependencies.AuthzSubject(
+		pubReqScp.Request(), token.ProjectID(), tokenStr, pubReqScp.AuthzTrustedProxies(),
+	))
+	if pubReqScp.AuthzCheckEnabled() {
+		granted, err := s.admit(ctx, pubReqScp, token, method)
+		if err != nil {
+			return nil, err
+		}
+		if granted {
+			ctx = context.WithValue(ctx, authorizedCtxKey{}, true)
+		}
+	}
+	ctx = context.WithValue(ctx, dependencies.ProjectRequestScopeCtxKey, prjReqScp)
+	ctx = context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, prjReqScp.KeboolaProjectAPI())
 
 	routerData := httptreemux.ContextData(ctx)
 	if routerData == nil {
