@@ -178,6 +178,7 @@ func TestWriteHandlersAskConnection(t *testing.T) {
 	identity := filepath.Join(t.TempDir(), "identity")
 	require.NoError(t, os.WriteFile(identity, []byte("identity"), 0o600))
 	connection := answering("deny")
+	connection.address = "https://connection.test"
 	client, err := kbauthz.NewClient(kbauthz.Config{
 		ConnectionURL:           "https://connection.test",
 		ServiceAccountTokenPath: identity,

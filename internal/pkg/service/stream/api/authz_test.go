@@ -18,11 +18,16 @@ import (
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
 	streamDeps "github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
 type authzAnswer string
 
 func (a authzAnswer) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Only the configured Connection answers, over HTTPS as its host names no scheme.
+	if address := req.URL.Scheme + "://" + req.URL.Host; address != "https://connection.keboola.local" {
+		return nil, errors.Errorf("asked %q", address)
+	}
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},

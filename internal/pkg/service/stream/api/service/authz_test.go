@@ -30,10 +30,16 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
+// connectionAddress is where the mocked host of the Storage API, which has no scheme, is asked.
+const connectionAddress = "https://connection.keboola.local"
+
 // fakeAuthz answers the authorization check.
 type fakeAuthz struct {
 	status int
 	body   string
+
+	// address is where the check must be asked, connectionAddress when empty.
+	address string
 
 	// exchanged is the token detail the exchange of a programmatic token answers with.
 	exchanged *keboola.Token
@@ -47,6 +53,13 @@ func (f *fakeAuthz) RoundTrip(req *http.Request) (*http.Response, error) {
 	// A real transport sends nothing for a request whose context is done.
 	if err := req.Context().Err(); err != nil {
 		return nil, err
+	}
+	want := f.address
+	if want == "" {
+		want = connectionAddress
+	}
+	if address := req.URL.Scheme + "://" + req.URL.Host; address != want {
+		return nil, errors.Errorf("asked %q instead of %q", address, want)
 	}
 	body, _ := io.ReadAll(req.Body)
 	status, answer := f.status, f.body

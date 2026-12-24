@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
@@ -135,6 +136,44 @@ func TestAPIScope_AuthzCheckInShadow(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, apiScp.AuthzCheck().Close(t.Context()))
 	assert.Equal(t, int32(1), calls.Load())
+}
+
+// The check asks the Connection of the configured host, over HTTPS unless the host names its scheme.
+func TestNewAuthzCheck_ConnectionURL(t *testing.T) {
+	t.Parallel()
+
+	identity := filepath.Join(t.TempDir(), "identity")
+	require.NoError(t, os.WriteFile(identity, []byte("identity"), 0o600))
+
+	for host, want := range map[string]string{
+		"connection.keboola.local":         "https://connection.keboola.local",
+		"https://connection.keboola.local": "https://connection.keboola.local",
+		"http://connection.svc.local":      "http://connection.svc.local",
+	} {
+		var asked atomic.Value
+		capture := roundTripper(func(req *http.Request) (*http.Response, error) {
+			asked.Store(req.URL.Scheme + "://" + req.URL.Host)
+			return nil, errors.New("not answered")
+		})
+		cfg := config.New()
+		cfg.StorageAPIHost = host
+		cfg.API.KubernetesTokenPath = identity
+		cfg.API.AuthzCheck.Enabled = true
+
+		client, err := newAuthzCheck(cfg, log.NewNopLogger(), &http.Client{Transport: capture})
+		require.NoError(t, err, host)
+		_, err = client.Decide(t.Context(), kbauthz.Question{
+			ProjectFeatures: []string{kbauthz.FeatureCompatible},
+			Subject: kbauthz.Subject{
+				ProjectID: 1, Credential: kbauthz.NewCredential("1-2-secret"), ClientIP: "203.0.113.7",
+			},
+			Checks: []kbauthz.Check{{Action: kbauthz.ActionStreamSourceManage}},
+			Rule:   func(kbauthz.Check) bool { return true },
+		})
+		require.Error(t, err, host)
+		require.NoError(t, client.Close(t.Context()))
+		assert.Equal(t, want, asked.Load(), host)
+	}
 }
 
 type roundTripper func(req *http.Request) (*http.Response, error)
