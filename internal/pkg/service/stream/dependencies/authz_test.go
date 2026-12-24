@@ -28,7 +28,9 @@ func TestAuthzSubject_ClientIP(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	cases := []struct {
 		name, peer, forwarded, want string
-		proxies                     []netip.Prefix
+		// appended is a second X-Forwarded-For header, as a proxy may add its own instead of extending the first.
+		appended string
+		proxies  []netip.Prefix
 	}{
 		{name: "through a proxy", peer: "10.0.0.1:1", forwarded: "203.0.113.7", proxies: trusted, want: "203.0.113.7"},
 		{
@@ -39,6 +41,19 @@ func TestAuthzSubject_ClientIP(t *testing.T) {
 		{name: "a proxy without the header", peer: "10.0.0.1:1", proxies: trusted},
 		{name: "a bad entry", peer: "10.0.0.1:1", forwarded: "unknown", proxies: trusted},
 		{name: "no trusted proxy", peer: "203.0.113.9:1"},
+		{
+			name: "a repeated header", peer: "10.0.0.1:1", forwarded: "1.1.1.1", appended: "203.0.113.7", proxies: trusted,
+			want: "203.0.113.7",
+		},
+		{
+			name: "a mapped proxy", peer: "[::ffff:10.0.0.1]:1", forwarded: "203.0.113.7", proxies: trusted,
+			want: "203.0.113.7",
+		},
+		{name: "a mapped direct peer", peer: "[::ffff:203.0.113.9]:1", proxies: trusted, want: "203.0.113.9"},
+		{
+			name: "mapped entries", peer: "10.0.0.1:1", forwarded: "::ffff:203.0.113.7, ::ffff:10.0.0.2", proxies: trusted,
+			want: "203.0.113.7",
+		},
 	}
 
 	for _, tc := range cases {
@@ -46,6 +61,9 @@ func TestAuthzSubject_ClientIP(t *testing.T) {
 		req.RemoteAddr = tc.peer
 		if tc.forwarded != "" {
 			req.Header.Set("X-Forwarded-For", tc.forwarded)
+		}
+		if tc.appended != "" {
+			req.Header.Add("X-Forwarded-For", tc.appended)
 		}
 		assert.Equal(t, tc.want, AuthzSubject(req, 1, "1-2-secret", tc.proxies).ClientIP, tc.name)
 	}
