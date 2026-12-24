@@ -108,3 +108,55 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		})
 	}
 }
+
+// A public route reads no credential, so it answers a request with a workload token as any other, and the token is not
+// sent to the Storage API.
+func TestStreamServer_WorkloadTokensOnPublicRoutes(t *testing.T) {
+	t.Parallel()
+
+	workload := unsignedJWT("system:serviceaccount:namespace:name")
+	apiScp, mock := streamDeps.NewMockedAPIScope(t, t.Context())
+	var verifications atomic.Int32
+	mock.MockedHTTPTransport().RegisterResponder(
+		http.MethodGet, "https://connection.keboola.local/v2/storage/tokens/verify",
+		func(*http.Request) (*http.Response, error) {
+			verifications.Add(1)
+			return httpmock.NewStringResponse(http.StatusUnauthorized, `{}`), nil
+		},
+	)
+	ts := httptest.NewServer(NewServer(t.Context(), apiScp, mock.TestConfig()).Handler)
+	t.Cleanup(ts.Close)
+
+	get := func(path string, headers map[string]string) (int, string) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+path, nil)
+		require.NoError(t, err)
+		for header, value := range headers {
+			req.Header.Set(header, value)
+		}
+		resp, err := ts.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.StatusCode, string(body)
+	}
+
+	for _, path := range []string{"/", "/v1", "/health-check", "/v1/documentation/openapi.json"} {
+		want, _ := get(path, nil)
+		require.Less(t, want, http.StatusBadRequest, path)
+		for _, headers := range []map[string]string{
+			{"Authorization": "Bearer " + workload},
+			{StorageTokenHeader: workload},
+		} {
+			status, body := get(path, headers)
+			assert.Equal(t, want, status, "%s %v: %s", path, headers, body)
+		}
+	}
+	assert.Zero(t, verifications.Load(), "nothing of a workload token is sent")
+
+	// A header which is refused where a credential is read is not refused here.
+	for _, path := range []string{"/v1", "/health-check"} {
+		status, body := get(path, map[string]string{StorageTokenHeader: "x Bearer abc"})
+		assert.Equal(t, http.StatusOK, status, "%s: %s", path, body)
+	}
+}

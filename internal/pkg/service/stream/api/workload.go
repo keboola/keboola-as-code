@@ -46,11 +46,14 @@ func (malformedStorageTokenError) StatusCode() int { return http.StatusUnauthori
 // refuseWorkloadTokens ends a request whose credential is a Kubernetes ServiceAccount token, and one whose storage
 // token header is neither one value nor "Bearer <value>". It runs before anything reads the credential headers.
 // A ServiceAccount token in Authorization beside a storage token is not the credential of the request and is ignored.
+// A public route reads no credential and refuses none.
 func refuseWorkloadTokens(logger log.Logger) middleware.Middleware {
 	errorWriter := httpserver.NewErrorWriter(logger, ErrorNamePrefix, ExceptionIDPrefix)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if err := checkCredentialHeaders(req.Header); err != nil {
+			if isPublicRoute(req.URL.Path) {
+				dropWorkloadCredentials(req.Header)
+			} else if err := checkCredentialHeaders(req.Header); err != nil {
 				w.Header().Set("Content-Type", "application/json")
 				errorWriter.WriteWithStatusCode(req.Context(), w, err)
 				return
@@ -60,6 +63,36 @@ func refuseWorkloadTokens(logger log.Logger) middleware.Middleware {
 	}
 }
 
+// isPublicRoute reports the routes of the API design which have no security: the root, the version index, the health
+// check and the documentation.
+func isPublicRoute(path string) bool {
+	switch strings.TrimSuffix(path, "/") {
+	case "", "/health-check", "/v1", "/v1/documentation":
+		return true
+	default:
+		return strings.HasPrefix(path, "/v1/documentation/")
+	}
+}
+
+// dropWorkloadCredentials removes a credential header which holds a ServiceAccount token. The middlewares which follow
+// move a bearer into the storage token header and verify it on every route, and a public route needs none.
+func dropWorkloadCredentials(header http.Header) {
+	for _, name := range []string{StorageTokenHeader, authorizationHeader} {
+		if holdsWorkloadToken(header.Values(name)) {
+			header.Del(name)
+		}
+	}
+}
+
+func holdsWorkloadToken(values []string) bool {
+	for _, value := range values {
+		if slices.ContainsFunc(strings.Fields(value), isWorkloadToken) {
+			return true
+		}
+	}
+	return false
+}
+
 func checkCredentialHeaders(header http.Header) error {
 	storageValues := header.Values(StorageTokenHeader)
 	// Authorization is read only when there is no storage token.
@@ -67,12 +100,8 @@ func checkCredentialHeaders(header http.Header) error {
 	if strings.TrimSpace(header.Get(StorageTokenHeader)) == "" {
 		credentials = append(slices.Clone(storageValues), header.Values(authorizationHeader)...)
 	}
-	for _, value := range credentials {
-		for _, field := range strings.Fields(value) {
-			if isWorkloadToken(field) {
-				return workloadRefusedError{}
-			}
-		}
+	if holdsWorkloadToken(credentials) {
+		return workloadRefusedError{}
 	}
 	for _, value := range storageValues {
 		fields := strings.Fields(value)
