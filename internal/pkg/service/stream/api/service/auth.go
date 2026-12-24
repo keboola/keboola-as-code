@@ -30,7 +30,7 @@ func requiresStorageTokenExchange(method string) bool {
 	// programmatic token may be passed on as a bearer there.
 	case "AggregationSources",
 		"ApiRootIndex", "ApiVersionIndex", "HealthCheck",
-		"CreateSource", "UpdateSource", "ListSources", "ListDeletedSources",
+		methodCreateSource, "UpdateSource", "ListSources", "ListDeletedSources",
 		"GetSource", "GetSourceSettings", "UpdateSourceSettings", "TestSource",
 		"SourceStatisticsClear", "RotateSourceSecret",
 		"ListSourceVersions", "SourceVersionDetail", "RollbackSourceVersion",

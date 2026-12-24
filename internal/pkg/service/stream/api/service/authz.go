@@ -27,6 +27,9 @@ const (
 	accessWrite
 )
 
+// methodCreateSource is the goa method which creates a source.
+const methodCreateSource = "CreateSource"
+
 // featureProtectedDefaultBranch is the project feature of a protected default branch.
 const featureProtectedDefaultBranch = "protected-default-branch"
 
@@ -36,7 +39,7 @@ func customRoleAccess(method string) sourceAccess {
 	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource",
 		"ListSourceVersions", "SourceVersionDetail", "GetTask":
 		return accessRead
-	case "CreateSource", "UpdateSource", "UpdateSourceSettings", "RotateSourceSecret", "RollbackSourceVersion":
+	case methodCreateSource, "UpdateSource", "UpdateSourceSettings", "RotateSourceSecret", "RollbackSourceVersion":
 		return accessWrite
 	default:
 		return accessRefused
@@ -58,7 +61,7 @@ func (s *service) admit(
 
 	// A new source is announced by an event, which platform telemetry reads. Connection does not take the event from
 	// custom roles in a project with a protected default branch, and Stream works there only.
-	if method == "CreateSource" && slices.Contains(token.Owner.Features, featureProtectedDefaultBranch) {
+	if method == methodCreateSource && slices.Contains(token.Owner.Features, featureProtectedDefaultBranch) {
 		return svcerrors.NewForbiddenError(errors.New(
 			"custom roles cannot create a source in a project with a protected default branch",
 		))
