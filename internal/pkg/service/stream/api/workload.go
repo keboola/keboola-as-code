@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/base64"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/encoding/json"
@@ -42,8 +43,9 @@ func (malformedStorageTokenError) ErrorName() string { return "invalidStorageApi
 
 func (malformedStorageTokenError) StatusCode() int { return http.StatusUnauthorized }
 
-// refuseWorkloadTokens ends a request which carries a Kubernetes ServiceAccount token, and one whose storage token
-// header is neither one value nor "Bearer <value>". It runs before anything reads the credential headers.
+// refuseWorkloadTokens ends a request whose credential is a Kubernetes ServiceAccount token, and one whose storage
+// token header is neither one value nor "Bearer <value>". It runs before anything reads the credential headers.
+// A ServiceAccount token in Authorization beside a storage token is not the credential of the request and is ignored.
 func refuseWorkloadTokens(logger log.Logger) middleware.Middleware {
 	errorWriter := httpserver.NewErrorWriter(logger, ErrorNamePrefix, ExceptionIDPrefix)
 	return func(next http.Handler) http.Handler {
@@ -60,12 +62,15 @@ func refuseWorkloadTokens(logger log.Logger) middleware.Middleware {
 
 func checkCredentialHeaders(header http.Header) error {
 	storageValues := header.Values(StorageTokenHeader)
-	for _, values := range [][]string{storageValues, header.Values(authorizationHeader)} {
-		for _, value := range values {
-			for _, field := range strings.Fields(value) {
-				if isWorkloadToken(field) {
-					return workloadRefusedError{}
-				}
+	// Authorization is read only when there is no storage token.
+	credentials := storageValues
+	if strings.TrimSpace(header.Get(StorageTokenHeader)) == "" {
+		credentials = append(slices.Clone(storageValues), header.Values(authorizationHeader)...)
+	}
+	for _, value := range credentials {
+		for _, field := range strings.Fields(value) {
+			if isWorkloadToken(field) {
+				return workloadRefusedError{}
 			}
 		}
 	}

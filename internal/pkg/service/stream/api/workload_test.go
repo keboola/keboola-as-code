@@ -51,7 +51,10 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"authorization":                {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
 		"authorization, no scheme":     {map[string]string{authorization: workload}, 403, refusedCode, false},
 		"next to a storage token": {
-			map[string]string{storage: "123-456-abc", authorization: "Bearer " + workload}, 403, refusedCode, false,
+			map[string]string{storage: "123-456-abc", authorization: "Bearer " + workload}, 401, "", true,
+		},
+		"next to an empty storage header": {
+			map[string]string{storage: "", authorization: "Bearer " + workload}, 403, refusedCode, false,
 		},
 		"three words":   {map[string]string{storage: "x Bearer abc"}, 401, invalidHeader, false},
 		"other scheme":  {map[string]string{storage: "x abc"}, 401, invalidHeader, false},
