@@ -383,6 +383,11 @@ func (s *service) UpdateSourceSettings(ctx context.Context, d dependencies.Sourc
 		return nil, err
 	}
 
+	// The settings of a source are the defaults of its sinks.
+	if err := s.refuseCustomRolesWithSinks(ctx, d, "a change of the settings"); err != nil {
+		return nil, err
+	}
+
 	// Get the change description
 	var changeDesc string
 	if payload.ChangeDescription == nil {
@@ -781,6 +786,11 @@ func (s *service) RollbackSourceVersion(ctx context.Context, scope dependencies.
 	}
 
 	if err := s.sourceVersionMustExist(ctx, scope.SourceKey(), payload.VersionNumber); err != nil {
+		return nil, err
+	}
+
+	// A version holds the settings of the source, which are the defaults of its sinks.
+	if err := s.refuseCustomRolesWithSinks(ctx, scope, "a rollback"); err != nil {
 		return nil, err
 	}
 

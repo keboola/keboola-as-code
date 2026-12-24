@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/mapper"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
@@ -66,4 +68,40 @@ func TestTestSource_CustomRolesSeeNoSink(t *testing.T) {
 
 	assert.True(t, errors.As(call(person), &svcerrors.ForbiddenError{}))
 	require.NoError(t, call(guestMasterToken()), "a master token sees sinks")
+}
+
+// The settings of a source are the defaults of its sinks, so a person with custom roles may change or roll them back
+// only while the source has no sink.
+func TestSourceSettings_CustomRolesReachNoSink(t *testing.T) {
+	t.Parallel()
+
+	apiScp, mock := dependencies.NewMockedAPIScope(t, t.Context())
+	svc := &service{definition: apiScp.DefinitionRepository(), mapper: mapper.New(apiScp, mock.TestConfig())}
+	by := definition.ByFromToken(keboola.Token{ID: "1"})
+	now := apiScp.Clock().Now()
+
+	sinkKey := test.NewSinkKey()
+	branch := definition.Branch{BranchKey: sinkKey.BranchKey, IsDefault: true}
+	require.NoError(t, apiScp.DefinitionRepository().Branch().Create(&branch, now, by).Do(t.Context()).Err())
+	source := test.NewSource(sinkKey.SourceKey)
+	require.NoError(t, apiScp.DefinitionRepository().Source().Create(&source, now, by, "create").Do(t.Context()).Err())
+
+	// The right of stream:source:manage is granted before the operation.
+	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
+	person := sourceScope{token: customRoleToken(), key: sinkKey.SourceKey}
+	require.NoError(t, svc.refuseCustomRolesWithSinks(ctx, person, "change"), "a source without sinks")
+
+	sink := dummy.NewSink(sinkKey)
+	require.NoError(t, apiScp.DefinitionRepository().Sink().Create(&sink, now, by, "create").Do(t.Context()).Err())
+
+	_, err := svc.UpdateSourceSettings(ctx, person, &api.UpdateSourceSettingsPayload{})
+	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
+	require.ErrorContains(t, err, "a change of the settings of a source with sinks")
+
+	_, err = svc.RollbackSourceVersion(ctx, person, &api.RollbackSourceVersionPayload{VersionNumber: 1})
+	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
+	require.ErrorContains(t, err, "a rollback of a source with sinks")
+
+	master := sourceScope{token: guestMasterToken(), key: sinkKey.SourceKey}
+	require.NoError(t, svc.refuseCustomRolesWithSinks(ctx, master, "change"), "a master token is not limited")
 }

@@ -31,7 +31,8 @@ type authorizedCtxKey struct{}
 
 // opensToCustomRoles lists the endpoints of sources which touch no sink. It is fail-closed: every endpoint which reads
 // or changes a sink, its statistics included, also through its source, and every unknown one is refused. TestSource,
-// which shows the sinks of its source, refuses in the operation.
+// which shows the sinks of its source, UpdateSourceSettings and RollbackSourceVersion, whose source settings are the
+// defaults of those sinks, refuse in the operation when the source has a sink.
 func opensToCustomRoles(method string) bool {
 	switch method {
 	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
@@ -97,6 +98,27 @@ func (s *service) admit(
 		return false, err
 	}
 	return true, nil
+}
+
+// refuseCustomRolesWithSinks refuses a person with custom roles only an operation on a source which reaches its sinks.
+// change names the operation in the error.
+func (s *service) refuseCustomRolesWithSinks(
+	ctx context.Context, d dependencies.SourceRequestScope, change string,
+) error {
+	if token := d.StorageAPIToken(); !token.IsCustomRoleToken || token.IsMaster {
+		return nil
+	}
+
+	sinks, err := s.definition.Sink().List(d.SourceKey()).Do(ctx).All()
+	if err != nil {
+		return err
+	}
+	if len(sinks) > 0 {
+		return svcerrors.NewForbiddenError(errors.Errorf(
+			"custom roles allow to manage sources only, %s of a source with sinks needs a role in the project", change,
+		))
+	}
+	return nil
 }
 
 // authorizeWrite decides whether the request may create, change or delete a source or a sink.
