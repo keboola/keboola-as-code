@@ -24,8 +24,8 @@ import (
 
 //nolint:dupl // CreateSink method is similar
 func (s *service) CreateSource(ctx context.Context, d dependencies.BranchRequestScope, payload *api.CreateSourcePayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	// Create entity
@@ -95,8 +95,8 @@ func (s *service) CreateSource(ctx context.Context, d dependencies.BranchRequest
 }
 
 func (s *service) UpdateSource(ctx context.Context, d dependencies.SourceRequestScope, payload *api.UpdateSourcePayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	// Get the change description
@@ -173,8 +173,8 @@ func (s *service) GetSource(ctx context.Context, d dependencies.SourceRequestSco
 }
 
 func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequestScope, payload *api.DeleteSourcePayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	// Quick check before the task
@@ -374,8 +374,8 @@ func (s *service) GetSourceSettings(ctx context.Context, d dependencies.SourceRe
 }
 
 func (s *service) UpdateSourceSettings(ctx context.Context, d dependencies.SourceRequestScope, payload *api.UpdateSourceSettingsPayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	// Quick check before the task
@@ -483,8 +483,8 @@ func filterSinksBySignal(sinks []definition.Sink, signal string) []definition.Si
 }
 
 func (s *service) SourceStatisticsClear(ctx context.Context, d dependencies.SourceRequestScope, payload *api.SourceStatisticsClearPayload) (err error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return err
 	}
 
 	if err := s.sourceMustExist(ctx, d.SourceKey()); err != nil {
@@ -510,8 +510,8 @@ func (s *service) SourceStatisticsClear(ctx context.Context, d dependencies.Sour
 }
 
 func (s *service) DisableSource(ctx context.Context, d dependencies.SourceRequestScope, payload *api.DisableSourcePayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	if err := s.sourceMustExist(ctx, d.SourceKey()); err != nil {
@@ -574,8 +574,8 @@ func (s *service) DisableSource(ctx context.Context, d dependencies.SourceReques
 }
 
 func (s *service) EnableSource(ctx context.Context, d dependencies.SourceRequestScope, payload *api.EnableSourcePayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	if err := s.sourceMustExist(ctx, d.SourceKey()); err != nil {
@@ -638,8 +638,8 @@ func (s *service) EnableSource(ctx context.Context, d dependencies.SourceRequest
 }
 
 func (s *service) RotateSourceSecret(ctx context.Context, d dependencies.SourceRequestScope, _ *api.RotateSourceSecretPayload) (*api.Source, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	if err := s.sourceMustExist(ctx, d.SourceKey()); err != nil {
@@ -674,8 +674,8 @@ func rotateSourceSecret(source definition.Source) (definition.Source, error) {
 }
 
 func (s *service) UndeleteSource(ctx context.Context, scope dependencies.SourceRequestScope, payload *api.UndeleteSourcePayload) (*api.Task, error) {
-	if !canWrite(scope.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, scope); err != nil {
+		return nil, err
 	}
 
 	// Quick check before the task
@@ -768,8 +768,8 @@ func (s *service) SourceVersionDetail(ctx context.Context, scope dependencies.So
 }
 
 func (s *service) RollbackSourceVersion(ctx context.Context, scope dependencies.SourceRequestScope, payload *api.RollbackSourceVersionPayload) (res *api.Task, err error) {
-	if !canWrite(scope.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, scope); err != nil {
+		return nil, err
 	}
 
 	if err := s.sourceVersionMustExist(ctx, scope.SourceKey(), payload.VersionNumber); err != nil {

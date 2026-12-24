@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"testing"
 
+	kbauthz "github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
 	"github.com/stretchr/testify/require"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
@@ -24,10 +25,12 @@ type apiScope struct {
 	kubernetesTokenPath string
 	bearerProjectScope  bool
 	exchangerHTTPClient *http.Client
+	authzCheck          *kbauthz.Client
+	authzCheckConfig    config.AuthzCheck
 }
 
 func NewAPIScope(serviceScp ServiceScope, distScp dependencies.DistributionScope, taskScp dependencies.TaskScope, cfg config.Config) (v APIScope, err error) {
-	return newAPIScope(serviceScp, distScp, taskScp, cfg, nil), nil
+	return newAPIScope(serviceScp, distScp, taskScp, cfg, nil)
 }
 
 func NewMockedAPIScope(tb testing.TB, ctx context.Context, opts ...dependencies.MockedOption) (APIScope, Mocked) {
@@ -45,13 +48,14 @@ func NewMockedAPIScopeWithConfig(tb testing.TB, ctx context.Context, modifyConfi
 	tasksScp, err := dependencies.NewTaskScope(ctx, mock.TestConfig().NodeID, exceptionIDPrefix, svcScp, svcScp, distScp, mock.TestConfig().API.Task)
 	require.NoError(tb, err)
 
-	apiScp := newAPIScope(svcScp, distScp, tasksScp, mock.TestConfig(), mock.ExchangerHTTPClient())
+	apiScp, err := newAPIScope(svcScp, distScp, tasksScp, mock.TestConfig(), mock.ExchangerHTTPClient())
+	require.NoError(tb, err)
 
 	mock.DebugLogger().Truncate()
 	return apiScp, mock
 }
 
-func newAPIScope(svcScope ServiceScope, distScp dependencies.DistributionScope, tasksScp dependencies.TaskScope, cfg config.Config, exchangerHTTPClient *http.Client) APIScope {
+func newAPIScope(svcScope ServiceScope, distScp dependencies.DistributionScope, tasksScp dependencies.TaskScope, cfg config.Config, exchangerHTTPClient *http.Client) (APIScope, error) {
 	d := &apiScope{}
 
 	d.ServiceScope = svcScope
@@ -69,7 +73,31 @@ func newAPIScope(svcScope ServiceScope, distScp dependencies.DistributionScope, 
 	d.kubernetesTokenPath = cfg.API.KubernetesTokenPath
 	d.bearerProjectScope = cfg.API.BearerProjectScope
 	d.exchangerHTTPClient = exchangerHTTPClient
-	return d
+
+	authzCheck, err := newAuthzCheck(cfg, d.logger, exchangerHTTPClient)
+	if err != nil {
+		return nil, err
+	}
+	d.authzCheck = authzCheck
+	d.authzCheckConfig = cfg.API.AuthzCheck
+	svcScope.Process().OnShutdown(func(ctx context.Context) {
+		if err := authzCheck.Close(ctx); err != nil {
+			d.logger.Warnf(ctx, "authorization comparisons did not finish: %s", err)
+		}
+	})
+	return d, nil
+}
+
+func (v *apiScope) AuthzCheck() *kbauthz.Client {
+	return v.authzCheck
+}
+
+func (v *apiScope) AuthzCheckEnabled() bool {
+	return v.authzCheckConfig.Enabled
+}
+
+func (v *apiScope) AuthzTrustedProxies() []string {
+	return v.authzCheckConfig.TrustedProxies
 }
 
 func (v *apiScope) Logger() log.Logger {

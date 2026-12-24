@@ -64,8 +64,23 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 	if method, _ := ctx.Value(goa.MethodKey).(string); requiresStorageTokenExchange(method) {
 		scopeOpts = append(scopeOpts, dependencies.ForceAuthBridgeExchange())
 	}
+	// With the check switched on a person who has custom roles only may manage sources. admit applies the rule of the
+	// master token then, once the token detail is known.
+	method, _ := ctx.Value(goa.MethodKey).(string)
+	if pubReqScp.AuthzCheckEnabled() {
+		scopeOpts = append(scopeOpts, dependencies.AllowNonMasterToken())
+	}
 	prjReqScp, err := dependencies.NewProjectRequestScope(ctx, pubReqScp, tokenStr, scopeOpts...)
 	if err == nil {
+		token := prjReqScp.StorageAPIToken()
+		ctx = context.WithValue(ctx, dependencies.AuthzSubjectCtxKey, dependencies.AuthzSubject(
+			pubReqScp.Request(), token.ProjectID(), tokenStr, pubReqScp.AuthzTrustedProxies(),
+		))
+		if pubReqScp.AuthzCheckEnabled() {
+			if err := s.admit(ctx, pubReqScp, token, method); err != nil {
+				return nil, err
+			}
+		}
 		ctx = context.WithValue(ctx, dependencies.ProjectRequestScopeCtxKey, prjReqScp)
 		ctx = context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, prjReqScp.KeboolaProjectAPI())
 	} else {
