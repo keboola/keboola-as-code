@@ -13,6 +13,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/encoding/json"
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
 // AuthzSubjectCtxKey holds the kbauthz.Subject of an authenticated request.
@@ -53,7 +54,7 @@ func authzRecorder(logger log.Logger) kbauthz.Recorder {
 }
 
 // AuthzSubject describes the user of a request for the authorization check.
-func AuthzSubject(r *http.Request, projectID int, credential string, trustedProxies []string) kbauthz.Subject {
+func AuthzSubject(r *http.Request, projectID int, credential string, trustedProxies []netip.Prefix) kbauthz.Subject {
 	// The identity of a workload is never sent.
 	if isWorkloadIdentity(credential) {
 		credential = ""
@@ -85,16 +86,23 @@ func isWorkloadIdentity(credential string) bool {
 	return json.Decode(payload, &claims) == nil && strings.HasPrefix(claims.Subject, "system:serviceaccount:")
 }
 
-// clientIP returns the address of the end user as far as the trusted proxies (CIDR) vouch for it: the nearest address
-// in X-Forwarded-For which is not a trusted proxy, or the peer itself when it is not one. Empty means unknown.
-// Addresses left of an untrusted one are written by the client and are never read.
-func clientIP(r *http.Request, trustedProxies []string) string {
-	trusted := make([]netip.Prefix, 0, len(trustedProxies))
-	for _, cidr := range trustedProxies {
-		if prefix, err := netip.ParsePrefix(cidr); err == nil {
-			trusted = append(trusted, prefix)
+// parseTrustedProxies reads the networks of the configuration.
+func parseTrustedProxies(cidrs []string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			return nil, errors.Errorf("invalid trusted proxy network: %w", err)
 		}
+		prefixes = append(prefixes, prefix)
 	}
+	return prefixes, nil
+}
+
+// clientIP returns the address of the end user as far as the trusted proxies vouch for it: the nearest address in
+// X-Forwarded-For which is not a trusted proxy, or the peer itself when it is not one. Empty means unknown. Addresses
+// left of an untrusted one are written by the client and are never read.
+func clientIP(r *http.Request, trusted []netip.Prefix) string {
 	if len(trusted) == 0 {
 		return ""
 	}

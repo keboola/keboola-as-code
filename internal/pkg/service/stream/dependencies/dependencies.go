@@ -42,6 +42,7 @@ package dependencies
 
 import (
 	"net/http"
+	"net/netip"
 	"net/url"
 	"time"
 
@@ -118,7 +119,7 @@ type APIScope interface {
 	// AuthzCheckEnabled reports the switch of the check (see config.AuthzCheck), off by default.
 	AuthzCheckEnabled() bool
 	// AuthzTrustedProxies are the networks of the proxies through which the address of the user is read.
-	AuthzTrustedProxies() []string
+	AuthzTrustedProxies() []netip.Prefix
 }
 
 type PublicRequestScope interface {

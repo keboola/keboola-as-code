@@ -14,35 +14,26 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
-// sourceAccess says what an endpoint is for a person who has custom roles only.
-type sourceAccess int
-
-const (
-	// accessRefused is every endpoint which reads or changes a sink, its statistics included, also through its source,
-	// and every unknown one. TestSource, which shows the sinks of its source, refuses in the operation.
-	accessRefused sourceAccess = iota
-	// accessRead reads sources or the task of a change. The right to manage sources is asked before it.
-	accessRead
-	// accessWrite changes a source and no sink. The operation itself asks, see authorizeWrite.
-	accessWrite
-)
-
 // methodCreateSource is the goa method which creates a source.
 const methodCreateSource = "CreateSource"
 
 // featureProtectedDefaultBranch is the project feature of a protected default branch.
 const featureProtectedDefaultBranch = "protected-default-branch"
 
-// customRoleAccess is fail-closed: a method which is not listed is refused.
-func customRoleAccess(method string) sourceAccess {
+// authorizedCtxKey marks a request whose right to manage sources Connection has already granted.
+type authorizedCtxKey struct{}
+
+// opensToCustomRoles lists the endpoints of sources which touch no sink. It is fail-closed: every endpoint which reads
+// or changes a sink, its statistics included, also through its source, and every unknown one is refused. TestSource,
+// which shows the sinks of its source, refuses in the operation.
+func opensToCustomRoles(method string) bool {
 	switch method {
-	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource",
-		"ListSourceVersions", "SourceVersionDetail", "GetTask":
-		return accessRead
-	case methodCreateSource, "UpdateSource", "UpdateSourceSettings", "RotateSourceSecret", "RollbackSourceVersion":
-		return accessWrite
+	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
+		"SourceVersionDetail", "GetTask", methodCreateSource, "UpdateSource", "UpdateSourceSettings",
+		"RotateSourceSecret", "RollbackSourceVersion":
+		return true
 	default:
-		return accessRefused
+		return false
 	}
 }
 
@@ -67,20 +58,21 @@ func (s *service) admit(
 		))
 	}
 
-	switch customRoleAccess(method) {
-	case accessRead:
-		return authorize(ctx, pubReqScp, token, errors.New("you are not allowed to manage sources"))
-	case accessWrite:
-		return nil
-	default:
+	if !opensToCustomRoles(method) {
 		return svcerrors.NewForbiddenError(errors.New(
 			"custom roles allow to manage sources only, sinks need a role in the project",
 		))
 	}
+
+	// Asked before anything of the request is read or stored, the record of its branch included.
+	return authorize(ctx, pubReqScp, token, errors.New("you are not allowed to manage sources"))
 }
 
 // authorizeWrite decides whether the request may create, change or delete a source or a sink.
 func (s *service) authorizeWrite(ctx context.Context, d dependencies.ProjectRequestScope) error {
+	if authorized, _ := ctx.Value(authorizedCtxKey{}).(bool); authorized {
+		return nil
+	}
 	return authorize(ctx, d, d.StorageAPIToken(), s.adminError)
 }
 
@@ -99,6 +91,9 @@ func authorize(ctx context.Context, d dependencies.PublicRequestScope, token keb
 	switch {
 	case errors.Is(err, kbauthz.ErrSubjectInvalid):
 		return svcerrors.WrapWithStatusCode(errors.New("the token is not accepted"), http.StatusUnauthorized)
+	case err != nil && ctx.Err() != nil:
+		// The caller left or the deadline of the request passed, which is no fault of the check.
+		return ctx.Err()
 	case err != nil:
 		d.Logger().Errorf(ctx, "authorization check failed: %s", err)
 		return svcerrors.WrapWithStatusCode(errors.New("authorization cannot be checked"), http.StatusServiceUnavailable)

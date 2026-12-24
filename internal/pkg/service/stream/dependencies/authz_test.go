@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,10 +25,10 @@ import (
 func TestAuthzSubject_ClientIP(t *testing.T) {
 	t.Parallel()
 
-	trusted := []string{"10.0.0.0/8"}
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	cases := []struct {
 		name, peer, forwarded, want string
-		proxies                     []string
+		proxies                     []netip.Prefix
 	}{
 		{name: "through a proxy", peer: "10.0.0.1:1", forwarded: "203.0.113.7", proxies: trusted, want: "203.0.113.7"},
 		{
@@ -122,4 +123,15 @@ type roundTripper func(req *http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestParseTrustedProxies(t *testing.T) {
+	t.Parallel()
+
+	prefixes, err := parseTrustedProxies([]string{"10.0.0.0/8", "2001:db8::/32"})
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::/32")}, prefixes)
+
+	_, err = parseTrustedProxies([]string{"10.0.0.0/8", "10.0.0.1"})
+	require.ErrorContains(t, err, "invalid trusted proxy network")
 }

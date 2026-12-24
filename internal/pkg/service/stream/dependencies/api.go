@@ -3,6 +3,7 @@ package dependencies
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"testing"
 
@@ -27,6 +28,7 @@ type apiScope struct {
 	exchangerHTTPClient *http.Client
 	authzCheck          *kbauthz.Client
 	authzCheckConfig    config.AuthzCheck
+	trustedProxies      []netip.Prefix
 }
 
 func NewAPIScope(serviceScp ServiceScope, distScp dependencies.DistributionScope, taskScp dependencies.TaskScope, cfg config.Config) (v APIScope, err error) {
@@ -80,6 +82,11 @@ func newAPIScope(svcScope ServiceScope, distScp dependencies.DistributionScope, 
 	}
 	d.authzCheck = authzCheck
 	d.authzCheckConfig = cfg.API.AuthzCheck
+	if cfg.API.AuthzCheck.Enabled {
+		if d.trustedProxies, err = parseTrustedProxies(cfg.API.AuthzCheck.TrustedProxies); err != nil {
+			return nil, err
+		}
+	}
 	svcScope.Process().OnShutdown(func(ctx context.Context) {
 		if err := authzCheck.Close(ctx); err != nil {
 			d.logger.Warnf(ctx, "authorization comparisons did not finish: %s", err)
@@ -96,8 +103,8 @@ func (v *apiScope) AuthzCheckEnabled() bool {
 	return v.authzCheckConfig.Enabled
 }
 
-func (v *apiScope) AuthzTrustedProxies() []string {
-	return v.authzCheckConfig.TrustedProxies
+func (v *apiScope) AuthzTrustedProxies() []netip.Prefix {
+	return v.trustedProxies
 }
 
 func (v *apiScope) Logger() log.Logger {

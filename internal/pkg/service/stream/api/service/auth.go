@@ -80,6 +80,10 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 			if err := s.admit(ctx, pubReqScp, token, method); err != nil {
 				return nil, err
 			}
+			// admit has asked for every request of a limited token it lets through.
+			if !token.IsMaster {
+				ctx = context.WithValue(ctx, authorizedCtxKey{}, true)
+			}
 		}
 		ctx = context.WithValue(ctx, dependencies.ProjectRequestScopeCtxKey, prjReqScp)
 		ctx = context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, prjReqScp.KeboolaProjectAPI())

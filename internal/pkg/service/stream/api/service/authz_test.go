@@ -23,6 +23,7 @@ import (
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver/middleware"
+	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 )
@@ -41,6 +42,10 @@ type fakeAuthz struct {
 }
 
 func (f *fakeAuthz) RoundTrip(req *http.Request) (*http.Response, error) {
+	// A real transport sends nothing for a request whose context is done.
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
 	body, _ := io.ReadAll(req.Body)
 	status, answer := f.status, f.body
 	if strings.HasSuffix(req.URL.Path, "/auth-bridge/resolve-storage-token") {
@@ -162,36 +167,33 @@ func statusOf(t *testing.T, err error) int {
 	return withStatus.StatusCode()
 }
 
-// Every method is classified on purpose: what may change or delete a sink credential is refused to a person with
-// custom roles only, and only the listed methods of sources are open.
-func TestCustomRoleAccess(t *testing.T) {
+// Every method of the API is classified on purpose: what may change or delete a sink credential is refused to a person
+// with custom roles only, and only the listed methods of sources are open.
+func TestOpensToCustomRoles(t *testing.T) {
 	t.Parallel()
 
-	reads := []string{
+	open := []string{
 		"ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
-		"SourceVersionDetail", "GetTask",
-	}
-	writes := []string{
-		"CreateSource", "UpdateSource", "UpdateSourceSettings", "RotateSourceSecret", "RollbackSourceVersion",
+		"SourceVersionDetail", "GetTask", "CreateSource", "UpdateSource", "UpdateSourceSettings", "RotateSourceSecret",
+		"RollbackSourceVersion",
 	}
 	refused := []string{
+		"ApiRootIndex", "ApiVersionIndex", "HealthCheck",
 		"CreateSink", "GetSink", "GetSinkSettings", "ListSinks", "ListDeletedSinks", "UpdateSink", "UpdateSinkSettings",
 		"DeleteSink", "UndeleteSink", "EnableSink", "DisableSink", "SinkStatisticsTotal", "SinkStatisticsFiles",
 		"SinkStatisticsClear", "ListSinkVersions", "SinkVersionDetail", "RollbackSinkVersion", "AggregationSources",
-		"DeleteSource", "UndeleteSource", "EnableSource", "DisableSource", "SourceStatisticsClear", "UnknownMethod", "",
+		"DeleteSource", "UndeleteSource", "EnableSource", "DisableSource", "SourceStatisticsClear",
 	}
 
-	for _, method := range reads {
-		assert.Equal(t, accessRead, customRoleAccess(method), method)
-	}
-	for _, method := range writes {
-		assert.Equal(t, accessWrite, customRoleAccess(method), method)
-	}
-	for _, method := range refused {
-		assert.Equal(t, accessRefused, customRoleAccess(method), method)
-	}
-	for _, method := range append(reads, writes...) {
+	// A renamed or a new method of the API has to be listed on one of the sides.
+	assert.ElementsMatch(t, api.MethodNames[:], append(append([]string{}, open...), refused...))
+
+	for _, method := range open {
+		assert.True(t, opensToCustomRoles(method), method)
 		assert.False(t, requiresStorageTokenExchange(method), "%s touches no sink credential", method)
+	}
+	for _, method := range append(refused, "UnknownMethod", "") {
+		assert.False(t, opensToCustomRoles(method), method)
 	}
 }
 
@@ -211,10 +213,11 @@ func TestAPIKeyAuth_CustomRoles(t *testing.T) {
 		{"read allowed", true, customRoleToken(enforced), "GetSource", answering("allow"), 0, 1},
 		{"read denied", true, customRoleToken(enforced), "ListSources", answering("deny"), 403, 1},
 		{"read without answer", true, customRoleToken(enforced), "GetSource", &fakeAuthz{status: 500, body: `{}`}, 503, 1},
-		{"write asks later", true, customRoleToken(enforced), "CreateSource", answering("deny"), 0, 0},
-		{"update of a source asks later", true, customRoleToken(enforced), "UpdateSource", answering("allow"), 0, 0},
+		{"write denied before its branch", true, customRoleToken(enforced), "CreateSource", answering("deny"), 403, 1},
+		{"write allowed", true, customRoleToken(enforced), "UpdateSource", answering("allow"), 0, 1},
 		{"sink refused", true, customRoleToken(enforced), "CreateSink", answering("allow"), 403, 0},
 		{"cascade refused", true, customRoleToken(enforced), "DeleteSource", answering("allow"), 403, 0},
+		{"write without answer", true, customRoleToken(enforced), "UpdateSource", &fakeAuthz{status: 500, body: `{}`}, 503, 1},
 		{"switched off", false, customRoleToken(enforced), "GetSource", answering("allow"), 401, 0},
 		{"legacy project", true, customRoleToken(), "GetSource", answering("allow"), 401, 0},
 		{"shadow project", true, customRoleToken(kbauthz.FeatureShadow), "GetSource", answering("allow"), 401, 0},
@@ -301,7 +304,7 @@ func TestAPIKeyAuth_CustomRolesWithProgrammaticToken(t *testing.T) {
 		calls   int
 	}{
 		{method: "GetSource", enabled: true, calls: 1},
-		{method: "CreateSource", enabled: true},
+		{method: "CreateSource", enabled: true, calls: 1},
 		{method: "CreateSink", enabled: true, status: 403},
 		{method: "DeleteSource", enabled: true, status: 403},
 		{method: "GetSource", status: 401},
@@ -373,4 +376,20 @@ func TestAuthorizeWrite_SendsTheReceivedProgrammaticToken(t *testing.T) {
 	require.NoError(t, svc.authorizeWrite(ctx, d))
 
 	assert.Equal(t, []string{"Bearer " + pat}, connection.subjects)
+}
+
+// A caller who left, or whose deadline passed, is answered as for any other request, not as a failure of the check.
+func TestAuthorizeWrite_TheCallerLeft(t *testing.T) {
+	t.Parallel()
+
+	svc, ctx, err := authenticate(
+		t, true, answering("allow"), guestMasterToken(kbauthz.FeatureCompatible), "CreateSource",
+	)
+	require.NoError(t, err)
+	d := ctx.Value(dependencies.ProjectRequestScopeCtxKey).(dependencies.ProjectRequestScope)
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+
+	require.ErrorIs(t, svc.authorizeWrite(canceled, d), context.Canceled)
 }

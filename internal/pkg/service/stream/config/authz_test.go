@@ -29,6 +29,8 @@ func TestAPI_Validate_AuthzCheck(t *testing.T) {
 		"trusted proxies":       func(a *config.API) { a.AuthzCheck.TrustedProxies = nil },
 		"trusted proxy network": func(a *config.API) { a.AuthzCheck.TrustedProxies = []string{"10.0.0.1"} },
 		"timeouts":              func(a *config.API) { a.AuthzCheck.Timeout = 0 },
+		"timeouts and":          func(a *config.API) { a.AuthzCheck.ShadowTimeout = 0 },
+		"concurrency":           func(a *config.API) { a.AuthzCheck.ShadowConcurrency = 0 },
 	} {
 		api := enabled()
 		change(&api)
