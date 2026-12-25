@@ -36,12 +36,24 @@ func caseOf(headers map[string]string, status int, body string, passed bool) wor
 	return workloadCase{headers: headers, status: status, body: body, passed: passed}
 }
 
+// serviceAccountJWT is an unsigned token with the claims a Kubernetes ServiceAccount token carries, all made up.
+func serviceAccountJWT() string {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{` +
+		`"aud":["https://cluster.example"],"exp":2000000000,"iat":1000000000,"nbf":1000000000,` +
+		`"iss":"https://issuer.example","jti":"00000000-0000-0000-0000-000000000001",` +
+		`"kubernetes.io":{"namespace":"namespace","node":{"name":"node","uid":"00000000-0000-0000-0000-000000000002"},` +
+		`"pod":{"name":"pod","uid":"00000000-0000-0000-0000-000000000003"},` +
+		`"serviceaccount":{"name":"name","uid":"00000000-0000-0000-0000-000000000004"},"warnafter":1000003600},` +
+		`"sub":"system:serviceaccount:namespace:name"}`))
+	return "eyJhbGciOiJSUzI1NiJ9." + payload + ".signature"
+}
+
 // A Kubernetes workload token is refused before anything reads the credential headers, so it is never sent on. Other
 // credentials reach the Storage API as before.
 func TestStreamServer_WorkloadTokens(t *testing.T) {
 	t.Parallel()
 
-	workload := unsignedJWT("system:serviceaccount:namespace:name")
+	workload := serviceAccountJWT()
 	const refusedCode = `"error": "auth.podIdentityRefused"`
 
 	const storage, authorization = "X-StorageApi-Token", "Authorization"
@@ -150,7 +162,7 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 func TestStreamServer_WorkloadTokensOnPublicRoutes(t *testing.T) {
 	t.Parallel()
 
-	workload := unsignedJWT("system:serviceaccount:namespace:name")
+	workload := serviceAccountJWT()
 	apiScp, mock := streamDeps.NewMockedAPIScope(t, t.Context())
 	var verifications atomic.Int32
 	mock.MockedHTTPTransport().RegisterResponder(
