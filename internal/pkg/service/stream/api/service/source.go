@@ -52,7 +52,8 @@ func (s *service) CreateSource(ctx context.Context, d dependencies.BranchRequest
 		ObjectKey: source.SourceKey,
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			start := time.Now()
-			err := s.definition.Source().Create(&source, s.clock.Now(), d.RequestUser(), "New source.").Do(ctx).Err()
+			write := s.definition.Source().Create(&source, s.clock.Now(), d.RequestUser(), "New source.")
+			_, err := s.writeSource(ctx, d.StorageAPIToken(), source.SourceKey, "a replacement", write)
 			formatMsg := func(err error) string {
 				if err != nil {
 					return "Source create failed."
@@ -127,9 +128,21 @@ func (s *service) UpdateSource(ctx context.Context, d dependencies.SourceRequest
 	}
 
 	// A new type gets a new secret, which changes the address records reach the sinks by.
+	change := ""
 	if payload.Type != nil && *payload.Type != source.Type {
-		if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a change of the type"); err != nil {
+		change = "a change of the type"
+		if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), change); err != nil {
 			return nil, err
+		}
+	}
+	// An update which keeps the type is not checked again, so it must not switch back a type changed meanwhile.
+	if change == "" && payload.Type != nil && isCustomRolesOnly(d.StorageAPIToken()) {
+		unchecked := update
+		update = func(current definition.Source) (definition.Source, error) {
+			if current.Type != *payload.Type {
+				return definition.Source{}, svcerrors.NewForbiddenError(errors.New("the type of the source has changed"))
+			}
+			return unchecked(current)
 		}
 	}
 
@@ -141,7 +154,8 @@ func (s *service) UpdateSource(ctx context.Context, d dependencies.SourceRequest
 		ObjectKey: d.SourceKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Update the source, with retries on a collision
-			if err := s.definition.Source().Update(d.SourceKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).Do(ctx).Err(); err != nil {
+			write := s.definition.Source().Update(d.SourceKey(), s.clock.Now(), d.RequestUser(), changeDesc, update)
+			if _, err := s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), change, write); err != nil {
 				return task.ErrResult(err)
 			}
 
@@ -321,7 +335,7 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 // it releases the lock when the surrounding operation ends. The two prefixes never share a
 // SinkKey, so a plain concatenation is sufficient (no dedup).
 func (s *service) lockAndListAllSinks(ctx context.Context, sourceKey key.SourceKey) (unlock func(), sinks []definition.Sink, err error) {
-	lock := s.locks.NewMutex(fmt.Sprintf("api.source.sinks.%s", sourceKey))
+	lock := s.locks.NewMutex(sinksLockName(sourceKey))
 	if err = lock.Lock(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -451,7 +465,8 @@ func (s *service) UpdateSourceSettings(ctx context.Context, d dependencies.Sourc
 		ObjectKey: d.SourceKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Update the source, with retries on a collision
-			if err := s.definition.Source().Update(d.SourceKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).Do(ctx).Err(); err != nil {
+			write := s.definition.Source().Update(d.SourceKey(), s.clock.Now(), d.RequestUser(), changeDesc, update)
+			if _, err := s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), "a change of the settings", write); err != nil {
 				return task.ErrResult(err)
 			}
 
@@ -702,9 +717,9 @@ func (s *service) RotateSourceSecret(ctx context.Context, d dependencies.SourceR
 	// Rotating the secret is a single atomic update (no provisioning), so it runs synchronously and
 	// returns the updated source with the refreshed URL. The ingest dispatcher mirrors source secrets
 	// from etcd, so the new secret takes effect - and the old one stops working - once this commits.
-	source, err := s.definition.Source().
-		Update(d.SourceKey(), d.Clock().Now(), d.RequestUser(), "Rotated secret.", rotateSourceSecret).
-		Do(ctx).ResultOrErr()
+	write := s.definition.Source().
+		Update(d.SourceKey(), d.Clock().Now(), d.RequestUser(), "Rotated secret.", rotateSourceSecret)
+	source, err := s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), "a rotation of the secret", write)
 	if err != nil {
 		return nil, err
 	}
@@ -840,7 +855,8 @@ func (s *service) RollbackSourceVersion(ctx context.Context, scope dependencies.
 		ProjectID: scope.ProjectID(),
 		ObjectKey: scope.SourceKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
-			if err = s.definition.Source().RollbackVersion(scope.SourceKey(), s.clock.Now(), scope.RequestUser(), payload.VersionNumber).Do(ctx).Err(); err != nil {
+			write := s.definition.Source().RollbackVersion(scope.SourceKey(), s.clock.Now(), scope.RequestUser(), payload.VersionNumber)
+			if _, err = s.writeSource(ctx, scope.StorageAPIToken(), scope.SourceKey(), "a rollback", write); err != nil {
 				return task.ErrResult(err)
 			}
 

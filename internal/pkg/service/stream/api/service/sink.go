@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -48,7 +47,7 @@ func (s *service) CreateSink(ctx context.Context, d dependencies.SourceRequestSc
 		ObjectKey: sink.SinkKey,
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Lock: create/modify only one sink per source at a time
-			lock := s.locks.NewMutex(fmt.Sprintf("api.source.sinks.%s", sink.SourceKey))
+			lock := s.locks.NewMutex(sinksLockName(sink.SourceKey))
 			if err := lock.Lock(ctx); err != nil {
 				return task.ErrResult(err)
 			}
@@ -153,7 +152,7 @@ func (s *service) UpdateSink(ctx context.Context, d dependencies.SinkRequestScop
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Lock: create/modify only one sink per source at a time
-			lock := s.locks.NewMutex(fmt.Sprintf("api.source.sinks.%s", sink.SourceKey))
+			lock := s.locks.NewMutex(sinksLockName(sink.SourceKey))
 			if err := lock.Lock(ctx); err != nil {
 				return task.ErrResult(err)
 			}

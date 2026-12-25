@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -10,6 +11,7 @@ import (
 
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/op"
 	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
@@ -169,6 +171,42 @@ func (s *service) ownedSinks(ctx context.Context, parent any) ([]definition.Sink
 		return nil, err
 	}
 	return append(live, deleted...), nil
+}
+
+// sinksLockName is the lock under which the sinks of a source are created and changed.
+func sinksLockName(source key.SourceKey) string {
+	return fmt.Sprintf("api.source.sinks.%s", source)
+}
+
+// writeSource writes a source. change names an operation which must not reach a sink, empty for any other. For a person
+// with custom roles only such an operation is checked once more under the lock under which sinks of the source are
+// created, and the write requires that lock. A task holds its own lock already and nobody waits for one of those, so
+// this is the only lock a write waits for.
+func (s *service) writeSource(
+	ctx context.Context,
+	token keboola.Token,
+	source key.SourceKey,
+	change string,
+	write *op.AtomicOp[definition.Source],
+) (definition.Source, error) {
+	if change == "" || !isCustomRolesOnly(token) {
+		return write.Do(ctx).ResultOrErr()
+	}
+
+	lock := s.locks.NewMutex(sinksLockName(source))
+	if err := lock.Lock(ctx); err != nil {
+		return definition.Source{}, err
+	}
+	defer func() {
+		if err := lock.Unlock(context.WithoutCancel(ctx)); err != nil {
+			s.logger.Warnf(ctx, "cannot unlock lock %q: %s", lock.Key(), err)
+		}
+	}()
+
+	if err := s.refuseCustomRolesWithSinks(ctx, token, source, change); err != nil {
+		return definition.Source{}, err
+	}
+	return write.RequireLock(lock).Do(ctx).ResultOrErr()
 }
 
 // authorizeWrite decides whether the request may create, change or delete a source or a sink.

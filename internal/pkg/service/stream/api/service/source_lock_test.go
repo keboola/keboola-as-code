@@ -1,0 +1,196 @@
+package service
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jonboulle/clockwork"
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/task"
+	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/mapper"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/test"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/test/dummy"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
+)
+
+// taskScope is what the operations of a source and their tasks read of a request.
+type taskScope struct {
+	dependencies.SourceRequestScope
+	project dependencies.ProjectRequestScope
+	token   keboola.Token
+	key     key.SourceKey
+}
+
+func (s taskScope) StorageAPIToken() keboola.Token { return s.token }
+func (s taskScope) SourceKey() key.SourceKey       { return s.key }
+func (s taskScope) BranchKey() key.BranchKey       { return s.key.BranchKey }
+func (s taskScope) Branch() definition.Branch      { return definition.Branch{BranchKey: s.key.BranchKey} }
+func (s taskScope) ProjectID() keboola.ProjectID   { return s.key.ProjectID }
+func (s taskScope) RequestUser() definition.By     { return definition.ByFromToken(keboola.Token{ID: "1"}) }
+
+func (s taskScope) KeboolaProjectAPI() *keboola.AuthorizedAPI { return s.project.KeboolaProjectAPI() }
+func (s taskScope) Clock() clockwork.Clock                    { return s.project.Clock() }
+
+// sourceOperation is one of the operations which must not reach a sink for a person with custom roles only.
+type sourceOperation struct {
+	name string
+	// deleted means the operation runs over a deleted source.
+	deleted bool
+	call    func(context.Context, *service, taskScope) (*api.Task, error)
+}
+
+func sourceOperations() []sourceOperation {
+	otlp := definition.SourceTypeOTLP
+	return []sourceOperation{
+		{name: "create over a deleted source", deleted: true, call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			id := d.key.SourceID
+			return s.CreateSource(ctx, d, &api.CreateSourcePayload{SourceID: &id, Name: "again", Type: definition.SourceTypeHTTP})
+		}},
+		{name: "change of the type", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			return s.UpdateSource(ctx, d, &api.UpdateSourcePayload{Type: &otlp})
+		}},
+		{name: "change of the settings", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			return s.UpdateSourceSettings(ctx, d, &api.UpdateSourceSettingsPayload{})
+		}},
+		{name: "rotation", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			source, err := s.RotateSourceSecret(ctx, d, &api.RotateSourceSecretPayload{})
+			if source != nil && isCustomRolesOnly(d.token) {
+				return nil, errors.New("the new address is returned")
+			}
+			return nil, err
+		}},
+		{name: "rollback", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			return s.RollbackSourceVersion(ctx, d, &api.RollbackSourceVersionPayload{VersionNumber: 1})
+		}},
+	}
+}
+
+// A sink created after the first check and before the write is found by the second one, which shares the lock a new sink
+// is created under. A role holder takes no lock: the operation ends while it is held.
+func TestSourceOperations_ASinkCreatedMeanwhileIsFound(t *testing.T) {
+	t.Parallel()
+
+	for _, operation := range sourceOperations() {
+		for _, person := range []bool{true, false} {
+			name := operation.name + ", a role holder"
+			if person {
+				name = operation.name + ", custom roles only"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				raceWithNewSink(t, operation, person)
+			})
+		}
+	}
+}
+
+func raceWithNewSink(t *testing.T, operation sourceOperation, person bool) {
+	t.Helper()
+
+	project, mock := dependencies.NewMockedProjectRequestScope(t, t.Context())
+	svc := &service{
+		definition: project.DefinitionRepository(), mapper: mapper.New(project, mock.TestConfig()),
+		locks: project.DistributedLockProvider(), tasks: project.TaskNode(), logger: project.Logger(),
+		clock: project.Clock(), publicURL: project.APIPublicURL(),
+	}
+	by := definition.ByFromToken(keboola.Token{ID: "1"})
+	now := project.Clock().Now()
+	sinkKey := test.NewSinkKey()
+	sources := project.DefinitionRepository().Source()
+	branch := definition.Branch{BranchKey: sinkKey.BranchKey, IsDefault: true}
+	require.NoError(t, project.DefinitionRepository().Branch().Create(&branch, now, by).Do(t.Context()).Err())
+	source := test.NewHTTPSource(sinkKey.SourceKey)
+	require.NoError(t, sources.Create(&source, now, by, "create").Do(t.Context()).Err())
+	if operation.deleted {
+		require.NoError(t, sources.SoftDelete(sinkKey.SourceKey, now, by).Do(t.Context()).Err())
+	}
+
+	token := guestMasterToken()
+	if person {
+		token = customRoleToken()
+	}
+	d := taskScope{project: project, token: token, key: sinkKey.SourceKey}
+	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
+
+	lock := svc.locks.NewMutex(sinksLockName(sinkKey.SourceKey))
+	require.NoError(t, lock.Lock(t.Context()))
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			assert.NoError(t, lock.Unlock(context.Background()))
+		}
+	}()
+
+	// The outcome is the error of the call, or of the task which the call starts.
+	outcome := make(chan string, 1)
+	go func() {
+		started, err := operation.call(ctx, svc, d)
+		if err != nil {
+			outcome <- err.Error()
+			return
+		}
+		if started == nil {
+			outcome <- ""
+			return
+		}
+		taskKey := task.Key{ProjectID: d.ProjectID(), TaskID: started.TaskID}
+		for {
+			entity, err := svc.tasks.GetTask(taskKey).Do(ctx).ResultOrErr()
+			switch {
+			case err != nil:
+				outcome <- err.Error()
+				return
+			case entity.IsFailed():
+				outcome <- entity.UserError.Message
+				return
+			case entity.IsSuccessful():
+				outcome <- ""
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+
+	if !person {
+		select {
+		case got := <-outcome:
+			assert.Empty(t, got)
+		case <-time.After(20 * time.Second):
+			t.Fatal("a role holder waits for the lock")
+		}
+		return
+	}
+
+	// The first check found no sink and the write waits for the lock.
+	select {
+	case got := <-outcome:
+		t.Fatalf("ended while the lock is held: %q", got)
+	case <-time.After(time.Second):
+	}
+	if operation.deleted {
+		require.NoError(t, sources.Undelete(sinkKey.SourceKey, now, by).Do(t.Context()).Err())
+	}
+	sink := dummy.NewSink(sinkKey)
+	require.NoError(t, project.DefinitionRepository().Sink().Create(&sink, now, by, "create").Do(t.Context()).Err())
+	if operation.deleted {
+		require.NoError(t, sources.SoftDelete(sinkKey.SourceKey, now, by).Do(t.Context()).Err())
+	}
+	require.NoError(t, lock.Unlock(t.Context()))
+	unlocked = true
+
+	select {
+	case got := <-outcome:
+		assert.Contains(t, strings.ToLower(got), "of a source with sinks needs a role in the project")
+	case <-time.After(20 * time.Second):
+		t.Fatal("the operation does not end")
+	}
+}
