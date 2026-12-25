@@ -32,8 +32,8 @@ type authorizedCtxKey struct{}
 // opensToCustomRoles lists the endpoints of sources which touch no sink. It is fail-closed: every endpoint which reads
 // or changes a sink, its statistics included, also through its source, and every unknown one is refused. TestSource,
 // which shows the sinks of its source, UpdateSourceSettings and RollbackSourceVersion, whose source settings are the
-// defaults of those sinks, and RotateSourceSecret, which changes the address records reach those sinks by, refuse in
-// the operation when the source has a sink.
+// defaults of those sinks, RotateSourceSecret and UpdateSource with another type, which change the address records reach
+// those sinks by, refuse in the operation when the source has a sink.
 func opensToCustomRoles(method string) bool {
 	switch method {
 	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",

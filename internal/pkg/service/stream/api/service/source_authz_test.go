@@ -109,3 +109,51 @@ func TestSourceSettings_CustomRolesReachNoSink(t *testing.T) {
 	master := sourceScope{token: guestMasterToken(), key: sinkKey.SourceKey}
 	require.NoError(t, svc.refuseCustomRolesWithSinks(ctx, master, "change"), "a master token is not limited")
 }
+
+// Another type gets a new secret, so a person with custom roles may not switch the type of a source which has a sink.
+func TestUpdateSource_CustomRolesKeepTheTypeOfASourceWithSinks(t *testing.T) {
+	t.Parallel()
+
+	svc, key, _ := sourceWithSink(t)
+	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
+	person := sourceScope{token: customRoleToken(), key: key}
+	update := func(payload *api.UpdateSourcePayload) (err error) {
+		// Past the guard a task starts, which this scope cannot do.
+		defer func() {
+			if recover() != nil {
+				err = nil
+			}
+		}()
+		_, err = svc.UpdateSource(ctx, person, payload)
+		return err
+	}
+
+	otlp, http := definition.SourceTypeOTLP, definition.SourceTypeHTTP
+	err := update(&api.UpdateSourcePayload{Type: &otlp})
+	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
+	require.ErrorContains(t, err, "a change of the type of a source with sinks")
+
+	name := "renamed"
+	require.NoError(t, update(&api.UpdateSourcePayload{Type: &http, Name: &name}), "the same type")
+	require.NoError(t, update(&api.UpdateSourcePayload{Name: &name}), "no type")
+}
+
+// sourceWithSink is a service over a repository which holds one HTTP source with one sink.
+func sourceWithSink(t *testing.T) (*service, key.SourceKey, dependencies.APIScope) {
+	t.Helper()
+
+	apiScp, mock := dependencies.NewMockedAPIScope(t, t.Context())
+	svc := &service{definition: apiScp.DefinitionRepository(), mapper: mapper.New(apiScp, mock.TestConfig())}
+	by := definition.ByFromToken(keboola.Token{ID: "1"})
+	now := apiScp.Clock().Now()
+
+	sinkKey := test.NewSinkKey()
+	branch := definition.Branch{BranchKey: sinkKey.BranchKey, IsDefault: true}
+	require.NoError(t, apiScp.DefinitionRepository().Branch().Create(&branch, now, by).Do(t.Context()).Err())
+	source := test.NewHTTPSource(sinkKey.SourceKey)
+	require.NoError(t, apiScp.DefinitionRepository().Source().Create(&source, now, by, "create").Do(t.Context()).Err())
+	sink := dummy.NewSink(sinkKey)
+	require.NoError(t, apiScp.DefinitionRepository().Sink().Create(&sink, now, by, "create").Do(t.Context()).Err())
+
+	return svc, sinkKey.SourceKey, apiScp
+}

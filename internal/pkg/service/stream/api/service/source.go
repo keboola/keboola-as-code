@@ -121,6 +121,13 @@ func (s *service) UpdateSource(ctx context.Context, d dependencies.SourceRequest
 		return nil, err
 	}
 
+	// A new type gets a new secret, which changes the address records reach the sinks by.
+	if payload.Type != nil && *payload.Type != source.Type {
+		if err := s.refuseCustomRolesWithSinks(ctx, d, "a change of the type"); err != nil {
+			return nil, err
+		}
+	}
+
 	// Update source in a task
 	t, err := s.startTask(ctx, taskConfig{
 		Type:      "update.source",
