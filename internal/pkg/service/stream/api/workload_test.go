@@ -208,6 +208,16 @@ func TestStreamServer_WorkloadTokensOnPublicRoutes(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// A workload token on a second line drops the whole header, the first line with it.
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/v1", nil)
+	require.NoError(t, err)
+	req.Header.Add(StorageTokenHeader, "123-456-abc")
+	req.Header.Add(StorageTokenHeader, workload)
+	resp, err = ts.Client().Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Zero(t, verifications.Load(), "nothing of a workload token is sent")
 }
 
