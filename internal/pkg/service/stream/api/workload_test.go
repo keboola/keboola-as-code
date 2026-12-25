@@ -50,6 +50,7 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"authorization, a fourth part":  {map[string]string{authorization: "Bearer " + workload + ".x"}, 403, refusedCode, false},
 		"storage header, padded claims": {map[string]string{storage: padded(workload)}, 403, refusedCode, false},
 		"authorization, padded claims":  {map[string]string{authorization: "Bearer " + padded(workload)}, 403, refusedCode, false},
+		"shortest claims":               {map[string]string{storage: unsignedJWT("system:serviceaccount:")}, 403, refusedCode, false},
 		"storage header, extra words":   {map[string]string{storage: "x Bearer " + workload}, 403, refusedCode, false},
 		"authorization":                 {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
 		"authorization, no scheme":      {map[string]string{authorization: workload}, 403, refusedCode, false},

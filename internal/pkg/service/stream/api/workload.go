@@ -21,6 +21,10 @@ const (
 	bearerScheme                = "Bearer"
 )
 
+// shortestClaimsLength is the length of the smallest encoding of claims whose subject names a ServiceAccount. A shorter
+// part is not decoded, so that a header of many short parts stays cheap.
+const shortestClaimsLength = ((len(`{"sub":""}`)+len(serviceAccountSubjectPrefix))*8 + 5) / 6
+
 type workloadRefusedError struct{}
 
 func (workloadRefusedError) Error() string {
@@ -119,7 +123,8 @@ func isWorkloadToken(value string) bool {
 	parts := strings.Split(strings.ReplaceAll(value, ",", "."), ".")
 	// A token is three neighbouring parts, the claims are the middle one.
 	for i := 1; i+1 < len(parts); i++ {
-		if isServiceAccountClaims(strings.TrimSpace(parts[i])) {
+		part := strings.TrimSpace(parts[i])
+		if len(part) >= shortestClaimsLength && isServiceAccountClaims(part) {
 			return true
 		}
 	}
