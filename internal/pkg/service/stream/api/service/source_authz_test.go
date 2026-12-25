@@ -226,6 +226,14 @@ func TestSourceAnswers_CustomRolesGetNoAddressOfASourceWithSinks(t *testing.T) {
 	bare.Type, bare.HTTP = definition.SourceTypeOTLP, nil
 	bare.OTLP = &definition.OTLPSource{Secret: strings.Repeat("s", 48)}
 	require.NoError(t, apiScp.DefinitionRepository().Source().Create(&bare, now, by, "create").Do(t.Context()).Err())
+	// An OTLP source with a sink: its block carries the secret on its own as well.
+	fedOTLPKey := key.SourceKey{BranchKey: fedKey.BranchKey, SourceID: "otlp-with-sinks"}
+	fedOTLP := test.NewSource(fedOTLPKey)
+	fedOTLP.Type, fedOTLP.HTTP = definition.SourceTypeOTLP, nil
+	fedOTLP.OTLP = &definition.OTLPSource{Secret: strings.Repeat("o", 48)}
+	require.NoError(t, apiScp.DefinitionRepository().Source().Create(&fedOTLP, now, by, "create").Do(t.Context()).Err())
+	sink := dummy.NewSink(key.SinkKey{SourceKey: fedOTLPKey, SinkID: "otlp-sink"})
+	require.NoError(t, apiScp.DefinitionRepository().Sink().Create(&sink, now, by, "create").Do(t.Context()).Err())
 
 	addresses := func(sources ...*api.Source) map[key.SourceID]bool {
 		out := map[key.SourceID]bool{}
@@ -247,7 +255,7 @@ func TestSourceAnswers_CustomRolesGetNoAddressOfASourceWithSinks(t *testing.T) {
 
 		list, err := svc.ListSources(t.Context(), tc.scope, &api.ListSourcesPayload{Limit: 10})
 		require.NoError(t, err)
-		assert.Equal(t, map[key.SourceID]bool{fedKey.SourceID: tc.fed, "without-sinks": true}, addresses(list.Sources...))
+		assert.Equal(t, map[key.SourceID]bool{fedKey.SourceID: tc.fed, "otlp-with-sinks": tc.fed, "without-sinks": true}, addresses(list.Sources...))
 	}
 
 	other := sourceScope{token: customRoleToken(), key: bareKey}
@@ -255,7 +263,7 @@ func TestSourceAnswers_CustomRolesGetNoAddressOfASourceWithSinks(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, one.Otlp, "a source without sinks")
 
-	for _, deleted := range []key.SourceKey{fedKey, bareKey} {
+	for _, deleted := range []key.SourceKey{fedKey, fedOTLPKey, bareKey} {
 		require.NoError(t, apiScp.DefinitionRepository().Source().SoftDelete(deleted, now, by).Do(t.Context()).Err())
 	}
 	for _, tc := range []struct {
@@ -264,7 +272,7 @@ func TestSourceAnswers_CustomRolesGetNoAddressOfASourceWithSinks(t *testing.T) {
 	}{{person, false}, {master, true}} {
 		list, err := svc.ListDeletedSources(t.Context(), tc.scope, &api.ListDeletedSourcesPayload{Limit: 10})
 		require.NoError(t, err)
-		assert.Equal(t, map[key.SourceID]bool{fedKey.SourceID: tc.fed, "without-sinks": true}, addresses(list.Sources...))
+		assert.Equal(t, map[key.SourceID]bool{fedKey.SourceID: tc.fed, "otlp-with-sinks": tc.fed, "without-sinks": true}, addresses(list.Sources...))
 	}
 }
 
