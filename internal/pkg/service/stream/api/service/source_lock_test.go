@@ -63,8 +63,8 @@ func sourceOperations() []sourceOperation {
 		}},
 		{name: "rotation", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
 			source, err := s.RotateSourceSecret(ctx, d, &api.RotateSourceSecretPayload{})
-			if source != nil && isCustomRolesOnly(d.token) {
-				return nil, errors.New("the new address is returned")
+			if err != nil && source != nil {
+				return nil, errors.New("an address is returned with a refusal")
 			}
 			return nil, err
 		}},
@@ -93,7 +93,28 @@ func TestSourceOperations_ASinkCreatedMeanwhileIsFound(t *testing.T) {
 	}
 }
 
-func raceWithNewSink(t *testing.T, operation sourceOperation, person bool) {
+// On a source without sinks a person with custom roles only completes every one of these writes.
+func TestSourceOperations_CustomRolesWriteASourceWithoutSinks(t *testing.T) {
+	t.Parallel()
+
+	for _, operation := range sourceOperations() {
+		t.Run(operation.name, func(t *testing.T) {
+			t.Parallel()
+
+			svc, d := lockedSource(t, operation, true)
+
+			select {
+			case got := <-start(context.WithValue(t.Context(), authorizedCtxKey{}, true), svc, d, operation):
+				assert.Empty(t, got)
+			case <-time.After(20 * time.Second):
+				t.Fatal("the operation does not end")
+			}
+		})
+	}
+}
+
+// lockedSource is a service over one HTTP source without sinks, deleted when the operation runs over a deleted one.
+func lockedSource(t *testing.T, operation sourceOperation, person bool) (*service, taskScope) {
 	t.Helper()
 
 	project, mock := dependencies.NewMockedProjectRequestScope(t, t.Context())
@@ -118,19 +139,11 @@ func raceWithNewSink(t *testing.T, operation sourceOperation, person bool) {
 	if person {
 		token = customRoleToken()
 	}
-	d := taskScope{project: project, token: token, key: sinkKey.SourceKey}
-	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
+	return svc, taskScope{project: project, token: token, key: sinkKey.SourceKey}
+}
 
-	lock := svc.locks.NewMutex(sinksLockName(sinkKey.SourceKey))
-	require.NoError(t, lock.Lock(t.Context()))
-	unlocked := false
-	defer func() {
-		if !unlocked {
-			assert.NoError(t, lock.Unlock(context.Background()))
-		}
-	}()
-
-	// The outcome is the error of the call, or of the task which the call starts.
+// start runs the operation and sends its outcome: the error of the call, or of the task which the call starts.
+func start(ctx context.Context, svc *service, d taskScope, operation sourceOperation) <-chan string {
 	outcome := make(chan string, 1)
 	go func() {
 		started, err := operation.call(ctx, svc, d)
@@ -159,6 +172,29 @@ func raceWithNewSink(t *testing.T, operation sourceOperation, person bool) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}()
+	return outcome
+}
+
+func raceWithNewSink(t *testing.T, operation sourceOperation, person bool) {
+	t.Helper()
+
+	svc, d := lockedSource(t, operation, person)
+	project := d.project
+	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
+	sinkKey := key.SinkKey{SourceKey: d.key, SinkID: test.NewSinkKey().SinkID}
+	sources := project.DefinitionRepository().Source()
+	by, now := definition.ByFromToken(keboola.Token{ID: "1"}), project.Clock().Now()
+
+	lock := svc.locks.NewMutex(sinksLockName(sinkKey.SourceKey))
+	require.NoError(t, lock.Lock(t.Context()))
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			assert.NoError(t, lock.Unlock(context.Background()))
+		}
+	}()
+
+	outcome := start(ctx, svc, d, operation)
 
 	if !person {
 		select {
