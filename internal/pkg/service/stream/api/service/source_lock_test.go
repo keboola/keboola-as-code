@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +112,50 @@ func TestSourceOperations_CustomRolesWriteASourceWithoutSinks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// onceClock runs a hook the first time the time is read.
+type onceClock struct {
+	clockwork.Clock
+	hook func()
+	once *sync.Once
+}
+
+func (c onceClock) Now() time.Time {
+	c.once.Do(c.hook)
+	return c.Clock.Now()
+}
+
+// An update which keeps the type is not checked for sinks again, so it must not switch back a type which was changed
+// after it was read: that gives the source a new secret.
+func TestUpdateSource_CustomRolesSwitchNoTypeBack(t *testing.T) {
+	t.Parallel()
+
+	svc, d := lockedSource(t, sourceOperation{}, true)
+	sources := d.project.DefinitionRepository().Source()
+	by, now := definition.ByFromToken(keboola.Token{ID: "1"}), d.project.Clock().Now()
+	svc.clock = onceClock{Clock: svc.clock, once: &sync.Once{}, hook: func() {
+		change := func(source definition.Source) (definition.Source, error) {
+			source.Type, source.HTTP = definition.SourceTypeOTLP, nil
+			source.OTLP = &definition.OTLPSource{Secret: strings.Repeat("o", 48)}
+			return source, nil
+		}
+		assert.NoError(t, sources.Update(d.key, now, by, "change", change).Do(context.Background()).Err())
+	}}
+
+	http := definition.SourceTypeHTTP
+	update := sourceOperation{call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+		return s.UpdateSource(ctx, d, &api.UpdateSourcePayload{Type: &http})
+	}}
+	select {
+	case got := <-start(context.WithValue(t.Context(), authorizedCtxKey{}, true), svc, d, update):
+		assert.Contains(t, strings.ToLower(got), "the type of the source has changed")
+	case <-time.After(20 * time.Second):
+		t.Fatal("the operation does not end")
+	}
+	source, err := sources.Get(d.key).Do(t.Context()).ResultOrErr()
+	require.NoError(t, err)
+	assert.Equal(t, definition.SourceTypeOTLP, source.Type, "the type stays as it was changed")
 }
 
 // lockedSource is a service over one HTTP source without sinks, deleted when the operation runs over a deleted one.
