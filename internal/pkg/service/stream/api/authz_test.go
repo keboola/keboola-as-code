@@ -17,6 +17,8 @@ import (
 
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	streamDeps "github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
@@ -101,4 +103,71 @@ func TestStreamServer_CustomRolesDeniedBeforeTheBranch(t *testing.T) {
 			assert.Positive(t, branchReads.Load(), "an allowed request goes on to the branch: %s", body)
 		}
 	}
+}
+
+// An allowed change asks Connection once on its way through the service: the operation takes over the answer of the
+// authentication.
+func TestStreamServer_AnAllowedChangeAsksOnce(t *testing.T) {
+	t.Parallel()
+
+	identity := filepath.Join(t.TempDir(), "identity")
+	require.NoError(t, os.WriteFile(identity, []byte("identity"), 0o600))
+
+	custom := keboola.Token{ID: "token-custom", IsCustomRoleToken: true}
+	guest := keboola.Token{ID: "token-guest", IsMaster: true, Admin: &keboola.TokenAdmin{Role: "guest"}}
+	for _, detail := range []keboola.Token{custom, guest} {
+		detail.Owner = keboola.TokenOwner{ID: 123, Features: keboola.Features{"authz-compatible"}}
+		var asked atomic.Int32
+		counted := countingTransport{calls: &asked, next: authzAnswer("allow")}
+		apiScp, mock := streamDeps.NewMockedAPIScopeWithConfig(t, t.Context(), func(c *config.Config) {
+			c.API.KubernetesTokenPath = identity
+			c.API.AuthzCheck.Enabled = true
+			c.API.AuthzCheck.TrustedProxies = []string{"10.0.0.0/8"}
+		}, commonDeps.WithMockedExchangerHTTPClient(&http.Client{Transport: counted}))
+		branch := definition.Branch{
+			BranchKey: key.BranchKey{ProjectID: 123, BranchID: 111}, IsDefault: true,
+		}
+		by := definition.ByFromToken(keboola.Token{ID: "1"})
+		require.NoError(t, apiScp.DefinitionRepository().Branch().
+			Create(&branch, apiScp.Clock().Now(), by).Do(t.Context()).Err())
+		mock.MockedHTTPTransport().RegisterResponder(
+			http.MethodGet, "https://connection.keboola.local/v2/storage/tokens/verify",
+			httpmock.NewJsonResponderOrPanic(http.StatusOK, detail),
+		)
+		mock.MockedHTTPTransport().RegisterResponder(
+			http.MethodGet, "https://connection.keboola.local/v2/storage/?exclude=components",
+			httpmock.NewJsonResponderOrPanic(http.StatusOK,
+				&keboola.Index{Services: keboola.Services{}, Features: keboola.Features{}}),
+		)
+		ts := httptest.NewServer(NewServer(t.Context(), apiScp, mock.TestConfig()).Handler)
+		t.Cleanup(ts.Close)
+
+		req, err := http.NewRequestWithContext(
+			t.Context(), http.MethodPatch, ts.URL+"/v1/branches/default/sources/does-not-exist",
+			strings.NewReader(`{"name":"x"}`),
+		)
+		require.NoError(t, err)
+		req.Header.Set(StorageTokenHeader, "123-456-abc")
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = ""
+		resp, err := ts.Client().Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+
+		// The operation ran: it looked for the source.
+		assert.Equal(t, http.StatusNotFound, resp.StatusCode, "%s: %s", detail.ID, body)
+		assert.Equal(t, int32(1), asked.Load(), detail.ID)
+	}
+}
+
+type countingTransport struct {
+	calls *atomic.Int32
+	next  http.RoundTripper
+}
+
+func (c countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	c.calls.Add(1)
+	return c.next.RoundTrip(req)
 }
