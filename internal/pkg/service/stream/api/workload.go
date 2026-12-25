@@ -18,7 +18,6 @@ const (
 	// serviceAccountSubjectPrefix starts the subject of a Kubernetes ServiceAccount token.
 	serviceAccountSubjectPrefix = "system:serviceaccount:"
 	authorizationHeader         = "Authorization"
-	bearerScheme                = "Bearer"
 )
 
 // shortestClaimsLength is the length of the smallest encoding of claims whose subject names a ServiceAccount. A shorter
@@ -39,16 +38,8 @@ func (workloadRefusedError) ErrorUserMessage() string {
 
 func (workloadRefusedError) StatusCode() int { return http.StatusForbidden }
 
-type malformedStorageTokenError struct{}
-
-func (malformedStorageTokenError) Error() string { return "invalid storage API token" }
-
-func (malformedStorageTokenError) ErrorName() string { return "invalidStorageApiToken" }
-
-func (malformedStorageTokenError) StatusCode() int { return http.StatusUnauthorized }
-
-// refuseWorkloadTokens ends a request whose credential is a Kubernetes ServiceAccount token, and one whose storage
-// token header is neither one value nor "Bearer <value>". It runs before anything reads the credential headers.
+// refuseWorkloadTokens ends a request whose credential is a Kubernetes ServiceAccount token. It runs before anything
+// reads the credential headers.
 // A ServiceAccount token in Authorization beside a storage token is not the credential of the request and is ignored.
 // A public route reads no credential and refuses none.
 func refuseWorkloadTokens(logger log.Logger) middleware.Middleware {
@@ -106,12 +97,6 @@ func checkCredentialHeaders(header http.Header) error {
 	}
 	if holdsWorkloadToken(credentials) {
 		return workloadRefusedError{}
-	}
-	for _, value := range storageValues {
-		fields := strings.Fields(value)
-		if len(fields) > 2 || (len(fields) == 2 && !strings.EqualFold(fields[0], bearerScheme)) {
-			return malformedStorageTokenError{}
-		}
 	}
 	return nil
 }

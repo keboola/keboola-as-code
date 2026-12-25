@@ -30,7 +30,6 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 
 	workload := unsignedJWT("system:serviceaccount:namespace:name")
 	const refusedCode = `"error": "auth.podIdentityRefused"`
-	const invalidHeader = `"error": "stream.api.invalidStorageApiToken"`
 
 	const storage, authorization = "X-StorageApi-Token", "Authorization"
 
@@ -56,17 +55,18 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"authorization, after another value": {
 			map[string]string{authorization: "Bearer 123-456-abc," + workload}, 403, refusedCode, false,
 		},
-		"storage header, extra words": {map[string]string{storage: "x Bearer " + workload}, 403, refusedCode, false},
-		"authorization":               {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
-		"authorization, no scheme":    {map[string]string{authorization: workload}, 403, refusedCode, false},
+		"storage header, a later word": {map[string]string{storage: "x y " + workload}, 403, refusedCode, false},
+		"storage header, extra words":  {map[string]string{storage: "x Bearer " + workload}, 403, refusedCode, false},
+		"authorization":                {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
+		"authorization, no scheme":     {map[string]string{authorization: workload}, 403, refusedCode, false},
 		"next to a storage token": {
 			map[string]string{storage: "123-456-abc", authorization: "Bearer " + workload}, 401, "", true,
 		},
 		"next to an empty storage header": {
 			map[string]string{storage: "", authorization: "Bearer " + workload}, 403, refusedCode, false,
 		},
-		"three words":   {map[string]string{storage: "x Bearer abc"}, 401, invalidHeader, false},
-		"other scheme":  {map[string]string{storage: "x abc"}, 401, invalidHeader, false},
+		"three words":   {map[string]string{storage: "x Bearer abc"}, 401, "", true},
+		"other scheme":  {map[string]string{storage: "x abc"}, 401, "", true},
 		"storage token": {map[string]string{storage: "123-456-abc"}, 401, "", true},
 		"OAuth token":   {map[string]string{storage: "Bearer " + unsignedJWT("42")}, 401, "", true},
 		// A programmatic token takes its own path, which answers 400 on a server with no identity of its own.
@@ -109,9 +109,6 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 			assert.Contains(t, string(body), tc.body)
 			if tc.body != refusedCode {
 				assert.NotContains(t, string(body), refusedCode)
-			}
-			if tc.body != invalidHeader {
-				assert.NotContains(t, string(body), invalidHeader)
 			}
 		})
 	}
@@ -161,12 +158,6 @@ func TestStreamServer_WorkloadTokensOnPublicRoutes(t *testing.T) {
 		}
 	}
 	assert.Zero(t, verifications.Load(), "nothing of a workload token is sent")
-
-	// A header which is refused where a credential is read is not refused here.
-	for _, path := range []string{"/v1", "/health-check"} {
-		status, body := get(path, map[string]string{StorageTokenHeader: "x Bearer abc"})
-		assert.Equal(t, http.StatusOK, status, "%s: %s", path, body)
-	}
 }
 
 // padded adds base64 padding to the claims of a JWT, to two characters where none is missing.
