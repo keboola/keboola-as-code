@@ -659,6 +659,11 @@ func (s *service) RotateSourceSecret(ctx context.Context, d dependencies.SourceR
 		return nil, err
 	}
 
+	// The new secret stops the records which come to the sinks by the old one.
+	if err := s.refuseCustomRolesWithSinks(ctx, d, "a rotation of the secret"); err != nil {
+		return nil, err
+	}
+
 	// Rotating the secret is a single atomic update (no provisioning), so it runs synchronously and
 	// returns the updated source with the refreshed URL. The ingest dispatcher mirrors source secrets
 	// from etcd, so the new secret takes effect - and the old one stops working - once this commits.

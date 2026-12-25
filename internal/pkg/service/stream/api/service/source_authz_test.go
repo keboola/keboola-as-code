@@ -70,8 +70,8 @@ func TestTestSource_CustomRolesSeeNoSink(t *testing.T) {
 	require.NoError(t, call(guestMasterToken()), "a master token sees sinks")
 }
 
-// The settings of a source are the defaults of its sinks, so a person with custom roles may change or roll them back
-// only while the source has no sink.
+// The settings of a source are the defaults of its sinks and its secret is the address they are fed by, so a person
+// with custom roles may change, roll back or rotate them only while the source has no sink.
 func TestSourceSettings_CustomRolesReachNoSink(t *testing.T) {
 	t.Parallel()
 
@@ -101,6 +101,10 @@ func TestSourceSettings_CustomRolesReachNoSink(t *testing.T) {
 	_, err = svc.RollbackSourceVersion(ctx, person, &api.RollbackSourceVersionPayload{VersionNumber: 1})
 	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
 	require.ErrorContains(t, err, "a rollback of a source with sinks")
+
+	_, err = svc.RotateSourceSecret(ctx, person, &api.RotateSourceSecretPayload{})
+	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
+	require.ErrorContains(t, err, "a rotation of the secret of a source with sinks")
 
 	master := sourceScope{token: guestMasterToken(), key: sinkKey.SourceKey}
 	require.NoError(t, svc.refuseCustomRolesWithSinks(ctx, master, "change"), "a master token is not limited")

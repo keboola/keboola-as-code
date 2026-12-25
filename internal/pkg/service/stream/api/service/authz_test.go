@@ -296,6 +296,11 @@ func TestAuthorizeWrite(t *testing.T) {
 			} else {
 				assert.Equal(t, tc.status, statusOf(t, err), "%v", err)
 			}
+			if tc.status == http.StatusUnauthorized {
+				var named svcerrors.WithName
+				require.ErrorAs(t, err, &named)
+				assert.Equal(t, "unauthorized", named.ErrorName())
+			}
 			calls := tc.connection.calls()
 			require.Len(t, calls, tc.calls)
 			if tc.calls > 0 {

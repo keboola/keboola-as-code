@@ -32,7 +32,8 @@ type authorizedCtxKey struct{}
 // opensToCustomRoles lists the endpoints of sources which touch no sink. It is fail-closed: every endpoint which reads
 // or changes a sink, its statistics included, also through its source, and every unknown one is refused. TestSource,
 // which shows the sinks of its source, UpdateSourceSettings and RollbackSourceVersion, whose source settings are the
-// defaults of those sinks, refuse in the operation when the source has a sink.
+// defaults of those sinks, and RotateSourceSecret, which changes the address records reach those sinks by, refuse in
+// the operation when the source has a sink.
 func opensToCustomRoles(method string) bool {
 	switch method {
 	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
@@ -129,6 +130,13 @@ func (s *service) authorizeWrite(ctx context.Context, d dependencies.ProjectRequ
 	return authorize(ctx, d, d.StorageAPIToken(), s.adminError)
 }
 
+// credentialRefusedError is the answer for a credential which Connection does not accept.
+type credentialRefusedError struct{}
+
+func (credentialRefusedError) Error() string     { return "the token is not accepted" }
+func (credentialRefusedError) ErrorName() string { return "unauthorized" }
+func (credentialRefusedError) StatusCode() int   { return http.StatusUnauthorized }
+
 // authorize asks for stream:source:manage by the authorization stage of the project. byRule is the refusal of the rule
 // of the service, which is what canWrite says.
 func authorize(ctx context.Context, d dependencies.PublicRequestScope, token keboola.Token, byRule error) error {
@@ -143,7 +151,7 @@ func authorize(ctx context.Context, d dependencies.PublicRequestScope, token keb
 	})
 	switch {
 	case errors.Is(err, kbauthz.ErrSubjectInvalid):
-		return svcerrors.WrapWithStatusCode(errors.New("the token is not accepted"), http.StatusUnauthorized)
+		return credentialRefusedError{}
 	case err != nil && ctx.Err() != nil:
 		// The caller left or the deadline of the request passed, which is no fault of the check.
 		return ctx.Err()
