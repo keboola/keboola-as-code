@@ -83,7 +83,7 @@ func newAPIScope(svcScope ServiceScope, distScp dependencies.DistributionScope, 
 	d.authzCheck = authzCheck
 	d.authzCheckConfig = cfg.API.AuthzCheck
 	if cfg.API.AuthzCheck.Enabled {
-		if d.trustedProxies, err = parseTrustedProxies(cfg.API.AuthzCheck.TrustedProxies); err != nil {
+		if d.trustedProxies, err = cfg.API.AuthzCheck.ProxyNetworks(); err != nil {
 			return nil, err
 		}
 	}

@@ -77,6 +77,24 @@ type AuthzCheck struct {
 	TrustedProxies    []string      `configKey:"trustedProxies" configUsage:"Networks (CIDR) of the proxies in front of the API, the address of the user is read through them."`
 }
 
+// ProxyNetworks reads TrustedProxies. The error names every network which cannot be read.
+func (c AuthzCheck) ProxyNetworks() ([]netip.Prefix, error) {
+	errs := errors.NewMultiError()
+	networks := make([]netip.Prefix, 0, len(c.TrustedProxies))
+	for _, cidr := range c.TrustedProxies {
+		network, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			errs.Append(errors.Errorf("invalid trusted proxy network: %w", err))
+			continue
+		}
+		networks = append(networks, network)
+	}
+	if err := errs.ErrorOrNil(); err != nil {
+		return nil, err
+	}
+	return networks, nil
+}
+
 func New() Config {
 	return Config{
 		DebugLog:        false,
@@ -128,10 +146,8 @@ func (c *API) Validate() error {
 		if len(c.AuthzCheck.TrustedProxies) == 0 {
 			errs.Append(errors.New("trusted proxies must be set when the authorization check is enabled"))
 		}
-		for _, cidr := range c.AuthzCheck.TrustedProxies {
-			if _, err := netip.ParsePrefix(cidr); err != nil {
-				errs.Append(errors.Errorf("invalid trusted proxy network: %w", err))
-			}
+		if _, err := c.AuthzCheck.ProxyNetworks(); err != nil {
+			errs.Append(err)
 		}
 		if c.AuthzCheck.Timeout <= 0 || c.AuthzCheck.ShadowTimeout <= 0 || c.AuthzCheck.ShadowConcurrency <= 0 {
 			errs.Append(errors.New("timeouts and concurrency of the authorization check must be positive"))

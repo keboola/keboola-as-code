@@ -13,7 +13,6 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/encoding/json"
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
-	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
 // AuthzSubjectCtxKey holds the kbauthz.Subject of an authenticated request.
@@ -84,19 +83,6 @@ func isWorkloadIdentity(credential string) bool {
 		Subject string `json:"sub"`
 	}
 	return json.Decode(payload, &claims) == nil && strings.HasPrefix(claims.Subject, "system:serviceaccount:")
-}
-
-// parseTrustedProxies reads the networks of the configuration.
-func parseTrustedProxies(cidrs []string) ([]netip.Prefix, error) {
-	prefixes := make([]netip.Prefix, 0, len(cidrs))
-	for _, cidr := range cidrs {
-		prefix, err := netip.ParsePrefix(cidr)
-		if err != nil {
-			return nil, errors.Errorf("invalid trusted proxy network: %w", err)
-		}
-		prefixes = append(prefixes, prefix)
-	}
-	return prefixes, nil
 }
 
 // clientIP returns the address of the end user as far as the trusted proxies vouch for it: the nearest address in
