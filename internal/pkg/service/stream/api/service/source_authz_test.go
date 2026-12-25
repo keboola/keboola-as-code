@@ -34,6 +34,7 @@ type sourceScope struct {
 
 func (s sourceScope) StorageAPIToken() keboola.Token { return s.token }
 func (s sourceScope) SourceKey() key.SourceKey       { return s.key }
+func (s sourceScope) BranchKey() key.BranchKey       { return s.key.BranchKey }
 func (s sourceScope) Request() *http.Request         { return s.req }
 func (s sourceScope) Clock() clockwork.Clock         { return clockwork.NewFakeClock() }
 
@@ -156,4 +157,59 @@ func sourceWithSink(t *testing.T) (*service, key.SourceKey, dependencies.APIScop
 	require.NoError(t, apiScp.DefinitionRepository().Sink().Create(&sink, now, by, "create").Do(t.Context()).Err())
 
 	return svc, sinkKey.SourceKey, apiScp
+}
+
+// The address of a source holds the secret which lets records into its sinks, so a person with custom roles only reads
+// no address of a source which has a sink, in any answer which carries one.
+func TestSourceAnswers_CustomRolesGetNoAddressOfASourceWithSinks(t *testing.T) {
+	t.Parallel()
+
+	svc, fedKey, apiScp := sourceWithSink(t)
+	by := definition.ByFromToken(keboola.Token{ID: "1"})
+	now := apiScp.Clock().Now()
+	bareKey := key.SourceKey{BranchKey: fedKey.BranchKey, SourceID: "without-sinks"}
+	bare := test.NewSource(bareKey)
+	bare.Type, bare.HTTP = definition.SourceTypeOTLP, nil
+	bare.OTLP = &definition.OTLPSource{Secret: strings.Repeat("s", 48)}
+	require.NoError(t, apiScp.DefinitionRepository().Source().Create(&bare, now, by, "create").Do(t.Context()).Err())
+
+	addresses := func(sources ...*api.Source) map[key.SourceID]bool {
+		out := map[key.SourceID]bool{}
+		for _, source := range sources {
+			out[source.SourceID] = source.HTTP != nil || source.Otlp != nil
+		}
+		return out
+	}
+	person := sourceScope{token: customRoleToken(), key: fedKey}
+	master := sourceScope{token: guestMasterToken(), key: fedKey}
+
+	for _, tc := range []struct {
+		scope sourceScope
+		fed   bool
+	}{{person, false}, {master, true}} {
+		one, err := svc.GetSource(t.Context(), tc.scope, &api.GetSourcePayload{})
+		require.NoError(t, err)
+		assert.Equal(t, map[key.SourceID]bool{fedKey.SourceID: tc.fed}, addresses(one))
+
+		list, err := svc.ListSources(t.Context(), tc.scope, &api.ListSourcesPayload{Limit: 10})
+		require.NoError(t, err)
+		assert.Equal(t, map[key.SourceID]bool{fedKey.SourceID: tc.fed, "without-sinks": true}, addresses(list.Sources...))
+	}
+
+	other := sourceScope{token: customRoleToken(), key: bareKey}
+	one, err := svc.GetSource(t.Context(), other, &api.GetSourcePayload{})
+	require.NoError(t, err)
+	assert.NotNil(t, one.Otlp, "a source without sinks")
+
+	for _, deleted := range []key.SourceKey{fedKey, bareKey} {
+		require.NoError(t, apiScp.DefinitionRepository().Source().SoftDelete(deleted, now, by).Do(t.Context()).Err())
+	}
+	for _, tc := range []struct {
+		scope sourceScope
+		fed   bool
+	}{{person, false}, {master, true}} {
+		list, err := svc.ListDeletedSources(t.Context(), tc.scope, &api.ListDeletedSourcesPayload{Limit: 10})
+		require.NoError(t, err)
+		assert.Equal(t, map[key.SourceID]bool{fedKey.SourceID: tc.fed, "without-sinks": true}, addresses(list.Sources...))
+	}
 }

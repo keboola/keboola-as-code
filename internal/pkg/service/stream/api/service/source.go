@@ -156,14 +156,31 @@ func (s *service) ListSources(ctx context.Context, d dependencies.BranchRequestS
 	list := func(opts ...iterator.Option) iterator.DefinitionT[definition.Source] {
 		return s.definition.Source().List(d.BranchKey(), opts...)
 	}
-	return s.mapper.NewSourcesResponse(ctx, d.BranchKey(), payload.AfterID, payload.Limit, list)
+	res, err := s.mapper.NewSourcesResponse(ctx, d.BranchKey(), payload.AfterID, payload.Limit, list)
+	if err != nil {
+		return nil, err
+	}
+	err = hideSinkAddresses(ctx, d.StorageAPIToken(), d.BranchKey(), s.definition.Sink().List, res.Sources...)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 func (s *service) ListDeletedSources(ctx context.Context, scope dependencies.BranchRequestScope, payload *api.ListDeletedSourcesPayload) (res *api.SourcesList, err error) {
 	list := func(opts ...iterator.Option) iterator.DefinitionT[definition.Source] {
 		return s.definition.Source().ListDeleted(scope.BranchKey(), opts...)
 	}
-	return s.mapper.NewSourcesResponse(ctx, scope.BranchKey(), payload.AfterID, payload.Limit, list)
+	res, err = s.mapper.NewSourcesResponse(ctx, scope.BranchKey(), payload.AfterID, payload.Limit, list)
+	if err != nil {
+		return nil, err
+	}
+	// The sinks of a deleted source are deleted with it and come back with it, under the same address.
+	err = hideSinkAddresses(ctx, scope.StorageAPIToken(), scope.BranchKey(), s.definition.Sink().ListDeleted, res.Sources...)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 func (s *service) GetSource(ctx context.Context, d dependencies.SourceRequestScope, _ *api.GetSourcePayload) (*api.Source, error) {
@@ -176,7 +193,14 @@ func (s *service) GetSource(ctx context.Context, d dependencies.SourceRequestSco
 		return nil, err
 	}
 
-	return s.mapper.NewSourceResponse(source)
+	res, err := s.mapper.NewSourceResponse(source)
+	if err != nil {
+		return nil, err
+	}
+	if err := hideSinkAddresses(ctx, d.StorageAPIToken(), d.SourceKey(), s.definition.Sink().List, res); err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequestScope, payload *api.DeleteSourcePayload) (*api.Task, error) {
@@ -452,7 +476,7 @@ func (s *service) TestSource(ctx context.Context, d dependencies.SourceRequestSc
 
 	// The result shows every sink of the source. A limited token is here only for a person with custom roles, who
 	// reads no sink.
-	if token := d.StorageAPIToken(); token.IsCustomRoleToken && !token.IsMaster && len(sinks) > 0 {
+	if isCustomRolesOnly(d.StorageAPIToken()) && len(sinks) > 0 {
 		return nil, svcerrors.NewForbiddenError(errors.New(
 			"custom roles allow to manage sources only, testing a source with sinks needs a role in the project",
 		))

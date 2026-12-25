@@ -10,6 +10,10 @@ import (
 
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/iterator"
+	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
@@ -101,12 +105,48 @@ func (s *service) admit(
 	return true, nil
 }
 
+// isCustomRolesOnly reports a person who has custom roles only: a token of them which is no master token.
+func isCustomRolesOnly(token keboola.Token) bool {
+	return token.IsCustomRoleToken && !token.IsMaster
+}
+
+// hideSinkAddresses removes the address of every source which has a sink from an answer to a person with custom roles
+// only: the address holds the secret which lets records into those sinks, which this person may not manage. sinks
+// lists the sinks under a key, the live ones or the deleted ones as the sources are.
+func hideSinkAddresses(
+	ctx context.Context,
+	token keboola.Token,
+	parent any,
+	sinks func(any, ...iterator.Option) iterator.DefinitionT[definition.Sink],
+	sources ...*api.Source,
+) error {
+	if !isCustomRolesOnly(token) || len(sources) == 0 {
+		return nil
+	}
+
+	all, err := sinks(parent).Do(ctx).All()
+	if err != nil {
+		return err
+	}
+	fed := make(map[key.SourceID]bool, len(all))
+	for _, sink := range all {
+		fed[sink.SourceID] = true
+	}
+	for _, source := range sources {
+		if fed[source.SourceID] {
+			source.HTTP, source.Otlp = nil, nil
+		}
+	}
+
+	return nil
+}
+
 // refuseCustomRolesWithSinks refuses a person with custom roles only an operation on a source which reaches its sinks.
 // change names the operation in the error.
 func (s *service) refuseCustomRolesWithSinks(
 	ctx context.Context, d dependencies.SourceRequestScope, change string,
 ) error {
-	if token := d.StorageAPIToken(); !token.IsCustomRoleToken || token.IsMaster {
+	if !isCustomRolesOnly(d.StorageAPIToken()) {
 		return nil
 	}
 
