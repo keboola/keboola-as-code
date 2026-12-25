@@ -23,6 +23,18 @@ func unsignedJWT(subject string) string {
 	return "eyJhbGciOiJub25lIn0." + payload + ".signature"
 }
 
+// workloadCase is one request and what comes of it.
+type workloadCase struct {
+	headers map[string]string
+	status  int
+	body    string
+	passed  bool
+}
+
+func caseOf(headers map[string]string, status int, body string, passed bool) workloadCase {
+	return workloadCase{headers: headers, status: status, body: body, passed: passed}
+}
+
 // A Kubernetes workload token is refused before anything reads the credential headers, so it is never sent on. Other
 // credentials reach the Storage API as before.
 func TestStreamServer_WorkloadTokens(t *testing.T) {
@@ -33,12 +45,7 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 
 	const storage, authorization = "X-StorageApi-Token", "Authorization"
 
-	cases := map[string]struct {
-		headers map[string]string
-		status  int
-		body    string
-		passed  bool
-	}{
+	cases := map[string]workloadCase{
 		"storage header":                {map[string]string{storage: workload}, 403, refusedCode, false},
 		"storage header, bearer":        {map[string]string{storage: "Bearer " + workload}, 403, refusedCode, false},
 		"storage header, two values":    {map[string]string{storage: workload + "," + workload}, 403, refusedCode, false},
@@ -73,6 +80,18 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"session token":         {map[string]string{authorization: "Bearer kbc_at_secret"}, 400, "", false},
 		"personal access token": {map[string]string{storage: "Bearer kbc_pat_secret"}, 400, "", false},
 	}
+	// A header may come on more than one line. These cases send a second line, which holds the workload token.
+	secondLines := map[string]map[string]string{
+		"storage header, second line":       {storage: workload},
+		"authorization, second line":        {authorization: "Bearer " + workload},
+		"authorization under an empty line": {authorization: "Bearer " + workload},
+	}
+	cases["storage header, second line"] = caseOf(map[string]string{storage: "123-456-abc"}, 403, refusedCode, false)
+	cases["authorization, second line"] = caseOf(map[string]string{authorization: "Basic abc"}, 403, refusedCode, false)
+	cases["authorization under an empty line"] = caseOf(
+		map[string]string{storage: "", authorization: "Basic abc"}, 403, refusedCode, false,
+	)
+
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -94,6 +113,9 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 			require.NoError(t, err)
 			for header, value := range tc.headers {
 				req.Header.Set(header, value)
+			}
+			for header, value := range secondLines[name] {
+				req.Header.Add(header, value)
 			}
 			req.Header.Set(middleware.ProjectIDHeader, "123")
 			resp, err := ts.Client().Do(req)
@@ -157,6 +179,14 @@ func TestStreamServer_WorkloadTokensOnPublicRoutes(t *testing.T) {
 			assert.Equal(t, want, status, "%s %v: %s", path, headers, body)
 		}
 	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/v1", nil)
+	require.NoError(t, err)
+	req.Header.Add("Authorization", "Basic abc")
+	req.Header.Add("Authorization", "Bearer "+workload)
+	resp, err := ts.Client().Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Zero(t, verifications.Load(), "nothing of a workload token is sent")
 }
 
