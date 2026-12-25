@@ -61,12 +61,12 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 	// project-scope builder is enabled: sink tasks persist a Storage token for
 	// background execution, so a bearer must never back a sink task.
 	var scopeOpts []dependencies.ProjectRequestScopeOption
-	if method, _ := ctx.Value(goa.MethodKey).(string); requiresStorageTokenExchange(method) {
+	method, _ := ctx.Value(goa.MethodKey).(string)
+	if requiresStorageTokenExchange(method) {
 		scopeOpts = append(scopeOpts, dependencies.ForceAuthBridgeExchange())
 	}
 	// With the check switched on a person who has custom roles only may manage sources. admit applies the rule of the
 	// master token then, once the token detail is known.
-	method, _ := ctx.Value(goa.MethodKey).(string)
 	if pubReqScp.AuthzCheckEnabled() {
 		scopeOpts = append(scopeOpts, dependencies.AllowNonMasterToken())
 	}
