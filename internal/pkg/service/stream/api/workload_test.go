@@ -83,7 +83,8 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 				http.MethodGet, "https://connection.keboola.local/v2/storage/tokens/verify",
 				func(*http.Request) (*http.Response, error) {
 					verifications.Add(1)
-					return httpmock.NewStringResponse(http.StatusUnauthorized, `{}`), nil
+					// A JSON error, as the Storage API answers: its status is what the service passes on.
+					return httpmock.NewJsonResponse(http.StatusUnauthorized, map[string]string{"error": "Invalid access token"})
 				},
 			)
 			ts := httptest.NewServer(NewServer(t.Context(), apiScp, mock.TestConfig()).Handler)
@@ -104,9 +105,7 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 			assert.NotContains(t, string(body), workload)
 			assert.Equal(t, tc.passed, verifications.Load() > 0)
 			// The mocked Storage API refuses every credential which reaches it, hence 401 where one passes.
-			if !tc.passed {
-				assert.Equal(t, tc.status, resp.StatusCode, string(body))
-			}
+			assert.Equal(t, tc.status, resp.StatusCode, string(body))
 			assert.Contains(t, string(body), tc.body)
 			if tc.body != refusedCode {
 				assert.NotContains(t, string(body), refusedCode)
