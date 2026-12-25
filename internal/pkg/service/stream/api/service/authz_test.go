@@ -457,3 +457,38 @@ func TestAPIKeyAuth_AsksAboutAChangeOnce(t *testing.T) {
 		assert.Empty(t, connection.calls())
 	}
 }
+
+// In a Shadow project the role decides a change, whatever Connection answers, which is only asked beside it.
+func TestAuthorizeWrite_Shadow(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		role    string
+		answer  string
+		allowed bool
+	}{
+		"a guest whom Connection would allow":   {role: "guest", answer: "allow"},
+		"an administrator whom it would refuse": {role: "admin", answer: "deny", allowed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			token := guestMasterToken(kbauthz.FeatureShadow)
+			token.Admin.Role = tc.role
+			connection := answering(tc.answer)
+			svc, ctx, err := authenticate(t, true, connection, token, "GetSource")
+			require.NoError(t, err)
+			d := ctx.Value(dependencies.ProjectRequestScopeCtxKey).(dependencies.ProjectRequestScope)
+
+			err = svc.authorizeWrite(ctx, d)
+
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				assert.Equal(t, http.StatusForbidden, statusOf(t, err), "%v", err)
+			}
+			assert.Eventually(t, func() bool { return len(connection.calls()) == 1 }, 10*time.Second, 10*time.Millisecond,
+				"Connection is asked beside the answer")
+		})
+	}
+}
