@@ -213,3 +213,25 @@ func TestSourceAnswers_CustomRolesGetNoAddressOfASourceWithSinks(t *testing.T) {
 		assert.Equal(t, map[key.SourceID]bool{fedKey.SourceID: tc.fed, "without-sinks": true}, addresses(list.Sources...))
 	}
 }
+
+// A master token is not limited, whatever else it says about custom roles.
+func TestCustomRolesGuards_AMasterTokenIsNotLimited(t *testing.T) {
+	t.Parallel()
+
+	svc, key, _ := sourceWithSink(t)
+	token := guestMasterToken()
+	token.IsCustomRoleToken = true
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("{}"))
+	d := sourceScope{token: token, key: key, req: req}
+
+	require.NoError(t, svc.refuseCustomRolesWithSinks(t.Context(), d, "a change"))
+	one, err := svc.GetSource(t.Context(), d, &api.GetSourcePayload{})
+	require.NoError(t, err)
+	assert.NotNil(t, one.HTTP)
+	// The test of a source with a sink which has no table fails later, not at the guard.
+	func() {
+		defer func() { _ = recover() }()
+		_, err = svc.TestSource(t.Context(), d, nil, io.NopCloser(strings.NewReader("")))
+		assert.False(t, errors.As(err, &svcerrors.ForbiddenError{}), "%v", err)
+	}()
+}
