@@ -76,7 +76,8 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"three words":   {map[string]string{storage: "x Bearer abc"}, 401, "", true},
 		"other scheme":  {map[string]string{storage: "x abc"}, 401, "", true},
 		"storage token": {map[string]string{storage: "123-456-abc"}, 401, "", true},
-		"OAuth token":   {map[string]string{storage: "Bearer " + unsignedJWT("42")}, 401, "", true},
+		// Claims long enough to be decoded, so that the subject is what lets the token pass.
+		"OAuth token": {map[string]string{storage: "Bearer " + unsignedJWT("oauth-user-000000000000000042")}, 401, "", true},
 		// A programmatic token takes its own path, which answers 400 on a server with no identity of its own.
 		"session token":         {map[string]string{authorization: "Bearer kbc_at_secret"}, 400, "", false},
 		"personal access token": {map[string]string{storage: "Bearer kbc_pat_secret"}, 400, "", false},
