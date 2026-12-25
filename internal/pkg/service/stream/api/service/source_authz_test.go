@@ -69,6 +69,10 @@ func TestTestSource_CustomRolesSeeNoSink(t *testing.T) {
 
 	assert.True(t, errors.As(call(person), &svcerrors.ForbiddenError{}))
 	require.NoError(t, call(guestMasterToken()), "a master token sees sinks")
+
+	// A deleted sink is not in the result of the test, so it does not refuse one.
+	require.NoError(t, apiScp.DefinitionRepository().Sink().SoftDelete(sinkKey, now, by).Do(t.Context()).Err())
+	require.NoError(t, call(person), "a source whose only sink is deleted")
 }
 
 // The settings of a source are the defaults of its sinks and its secret is the address they are fed by, so a person
