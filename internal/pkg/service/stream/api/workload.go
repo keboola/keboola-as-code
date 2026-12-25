@@ -6,10 +6,14 @@ import (
 	"slices"
 	"strings"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/keboola/keboola-as-code/internal/pkg/encoding/json"
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/ctxattr"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver/middleware"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/strhelper"
 )
 
 const (
@@ -23,6 +27,27 @@ const (
 // shortestClaimsLength is the length of the smallest encoding of claims whose subject names a ServiceAccount. A shorter
 // part is not decoded, so that a header of many short parts stays cheap.
 const shortestClaimsLength = ((len(`{"sub":""}`)+len(serviceAccountSubjectPrefix))*8 + 5) / 6
+
+// The line of a refused request names its client. Both values are cut, as the caller writes them.
+const (
+	loggedPathLength  = 200
+	loggedAgentLength = 200
+)
+
+// refusedRequest describes a refused request for its log line: the request skips the access log. No header value but
+// the user agent is taken, and no query. The path is taken for the routes of the API only, which hold no secret: a
+// request meant for the address of a source may come here by mistake, and its path holds the secret of that source.
+func refusedRequest(req *http.Request) []attribute.KeyValue {
+	path := "(not an API path)"
+	if strings.HasPrefix(req.URL.Path, "/v1/") {
+		path = req.URL.Path
+	}
+	return []attribute.KeyValue{
+		attribute.String("http.method", req.Method),
+		attribute.String("http.path", log.Sanitize(strhelper.Truncate(path, loggedPathLength, "…"))),
+		attribute.String("http.client.agent", log.Sanitize(strhelper.Truncate(req.UserAgent(), loggedAgentLength, "…"))),
+	}
+}
 
 type workloadRefusedError struct{}
 
@@ -50,7 +75,7 @@ func refuseWorkloadTokens(logger log.Logger) middleware.Middleware {
 				dropWorkloadCredentials(req.Header)
 			} else if err := checkCredentialHeaders(req.Header); err != nil {
 				w.Header().Set("Content-Type", "application/json")
-				errorWriter.WriteWithStatusCode(req.Context(), w, err)
+				errorWriter.WriteWithStatusCode(ctxattr.ContextWith(req.Context(), refusedRequest(req)...), w, err)
 				return
 			}
 			next.ServeHTTP(w, req)

@@ -227,3 +227,43 @@ func padded(jwt string) string {
 	parts[1] += strings.Repeat("=", 4-len(parts[1])%4)
 	return strings.Join(parts, ".")
 }
+
+// The line of a refused request names its method, path and client, and nothing of its credential or query.
+func TestStreamServer_WorkloadRefusalIsLogged(t *testing.T) {
+	t.Parallel()
+
+	workload := serviceAccountJWT()
+	apiScp, mock := streamDeps.NewMockedAPIScope(t, t.Context())
+	ts := httptest.NewServer(NewServer(t.Context(), apiScp, mock.TestConfig()).Handler)
+	t.Cleanup(ts.Close)
+
+	refuse := func(path, agent string) string {
+		mock.DebugLogger().Truncate()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, ts.URL+path, nil)
+		require.NoError(t, err)
+		req.Header.Set(StorageTokenHeader, workload)
+		req.Header.Set("User-Agent", agent)
+		resp, err := ts.Client().Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+		logs := mock.DebugLogger().AllMessages()
+		assert.NotContains(t, logs, workload)
+		return logs
+	}
+
+	logs := refuse("/v1/branches/default/sources/my-source?query=q-value", "client/1.0 "+strings.Repeat("a", 500))
+	assert.Contains(t, logs, `"http.method":"PATCH"`)
+	assert.Contains(t, logs, `"http.path":"/v1/branches/default/sources/my-source"`)
+	assert.Contains(t, logs, `"http.client.agent":"client/1.0 aaa`)
+	assert.NotContains(t, logs, "q-value")
+	assert.NotContains(t, logs, strings.Repeat("a", loggedAgentLength), "the user agent is cut")
+
+	// The path of the address of a source holds its secret.
+	logs = refuse("/stream/123/my-source/source-secret-value", "client/1.0")
+	assert.Contains(t, logs, `"http.path":"(not an API path)"`)
+	assert.NotContains(t, logs, "source-secret-value")
+
+	logs = refuse("/v1/"+strings.Repeat("b", 500), "client/1.0")
+	assert.NotContains(t, logs, strings.Repeat("b", loggedPathLength), "the path is cut")
+}
