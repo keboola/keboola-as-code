@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -98,10 +99,14 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 
 			apiScp, mock := streamDeps.NewMockedAPIScope(t, t.Context())
 			var verifications atomic.Int32
+			var sent atomic.Value
+			sent.Store("")
 			mock.MockedHTTPTransport().RegisterResponder(
 				http.MethodGet, "https://connection.keboola.local/v2/storage/tokens/verify",
-				func(*http.Request) (*http.Response, error) {
+				func(r *http.Request) (*http.Response, error) {
 					verifications.Add(1)
+					sent.Store(r.Header.Get("X-StorageApi-Token"))
+					assert.NotContains(t, fmt.Sprint(r.Header), workload, "no header of the call holds the workload token")
 					// A JSON error, as the Storage API answers: its status is what the service passes on.
 					return httpmock.NewJsonResponse(http.StatusUnauthorized, map[string]string{"error": "Invalid access token"})
 				},
@@ -125,6 +130,9 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.NotContains(t, string(body), workload)
+			if name == "next to a storage token" {
+				assert.Equal(t, "123-456-abc", sent.Load(), "the storage token is what is sent")
+			}
 			assert.Equal(t, tc.passed, verifications.Load() > 0)
 			// The mocked Storage API refuses every credential which reaches it, hence 401 where one passes.
 			assert.Equal(t, tc.status, resp.StatusCode, string(body))
