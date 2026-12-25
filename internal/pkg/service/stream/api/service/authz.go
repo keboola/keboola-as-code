@@ -11,6 +11,7 @@ import (
 
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/iterator"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/op"
 	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
@@ -161,12 +162,20 @@ func (s *service) refuseCustomRolesWithSinks(
 }
 
 // ownedSinks lists the sinks under a key, the deleted ones too: an undelete brings them back under the same address.
+// Every page of both lists is read at one revision: a sink which is deleted or undeleted meanwhile is in one of them.
 func (s *service) ownedSinks(ctx context.Context, parent any) ([]definition.Sink, error) {
-	live, err := s.definition.Sink().List(parent).Do(ctx).All()
+	// An iterator takes the revision of each next page from the page before, so the revision is taken up front.
+	count := s.definition.Sink().List(parent).CountAll().Do(ctx)
+	if err := count.Err(); err != nil {
+		return nil, err
+	}
+	revision := iterator.WithRev(count.Header().Revision)
+
+	live, err := s.definition.Sink().List(parent, revision).Do(ctx).All()
 	if err != nil {
 		return nil, err
 	}
-	deleted, err := s.definition.Sink().ListDeleted(parent).Do(ctx).All()
+	deleted, err := s.definition.Sink().ListDeleted(parent, revision).Do(ctx).All()
 	if err != nil {
 		return nil, err
 	}
