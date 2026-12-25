@@ -39,6 +39,11 @@ func (s *service) CreateSource(ctx context.Context, d dependencies.BranchRequest
 		return nil, err
 	}
 
+	// A new source takes over the versions, and so the old secrets, of a deleted source with the same ID.
+	if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), source.SourceKey, "a replacement"); err != nil {
+		return nil, err
+	}
+
 	// Create source in a task
 	t, err := s.startTask(ctx, taskConfig{
 		Type:      "create.source",
@@ -123,7 +128,7 @@ func (s *service) UpdateSource(ctx context.Context, d dependencies.SourceRequest
 
 	// A new type gets a new secret, which changes the address records reach the sinks by.
 	if payload.Type != nil && *payload.Type != source.Type {
-		if err := s.refuseCustomRolesWithSinks(ctx, d, "a change of the type"); err != nil {
+		if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a change of the type"); err != nil {
 			return nil, err
 		}
 	}
@@ -160,7 +165,7 @@ func (s *service) ListSources(ctx context.Context, d dependencies.BranchRequestS
 	if err != nil {
 		return nil, err
 	}
-	err = hideSinkAddresses(ctx, d.StorageAPIToken(), d.BranchKey(), s.definition.Sink().List, res.Sources...)
+	err = s.hideSinkAddresses(ctx, d.StorageAPIToken(), d.BranchKey(), res.Sources...)
 	if err != nil {
 		return nil, err
 	}
@@ -175,8 +180,7 @@ func (s *service) ListDeletedSources(ctx context.Context, scope dependencies.Bra
 	if err != nil {
 		return nil, err
 	}
-	// The sinks of a deleted source are deleted with it and come back with it, under the same address.
-	err = hideSinkAddresses(ctx, scope.StorageAPIToken(), scope.BranchKey(), s.definition.Sink().ListDeleted, res.Sources...)
+	err = s.hideSinkAddresses(ctx, scope.StorageAPIToken(), scope.BranchKey(), res.Sources...)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +201,7 @@ func (s *service) GetSource(ctx context.Context, d dependencies.SourceRequestSco
 	if err != nil {
 		return nil, err
 	}
-	if err := hideSinkAddresses(ctx, d.StorageAPIToken(), d.SourceKey(), s.definition.Sink().List, res); err != nil {
+	if err := s.hideSinkAddresses(ctx, d.StorageAPIToken(), d.SourceKey(), res); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -415,7 +419,7 @@ func (s *service) UpdateSourceSettings(ctx context.Context, d dependencies.Sourc
 	}
 
 	// The settings of a source are the defaults of its sinks.
-	if err := s.refuseCustomRolesWithSinks(ctx, d, "a change of the settings"); err != nil {
+	if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a change of the settings"); err != nil {
 		return nil, err
 	}
 
@@ -691,7 +695,7 @@ func (s *service) RotateSourceSecret(ctx context.Context, d dependencies.SourceR
 	}
 
 	// The new secret stops the records which come to the sinks by the old one.
-	if err := s.refuseCustomRolesWithSinks(ctx, d, "a rotation of the secret"); err != nil {
+	if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a rotation of the secret"); err != nil {
 		return nil, err
 	}
 
@@ -826,7 +830,7 @@ func (s *service) RollbackSourceVersion(ctx context.Context, scope dependencies.
 	}
 
 	// A version holds the settings of the source, which are the defaults of its sinks.
-	if err := s.refuseCustomRolesWithSinks(ctx, scope, "a rollback"); err != nil {
+	if err := s.refuseCustomRolesWithSinks(ctx, scope.StorageAPIToken(), scope.SourceKey(), "a rollback"); err != nil {
 		return nil, err
 	}
 

@@ -90,7 +90,7 @@ func TestSourceSettings_CustomRolesReachNoSink(t *testing.T) {
 	// The right of stream:source:manage is granted before the operation.
 	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
 	person := sourceScope{token: customRoleToken(), key: sinkKey.SourceKey}
-	require.NoError(t, svc.refuseCustomRolesWithSinks(ctx, person, "change"), "a source without sinks")
+	require.NoError(t, svc.refuseCustomRolesWithSinks(ctx, person.token, person.key, "change"), "a source without sinks")
 
 	sink := dummy.NewSink(sinkKey)
 	require.NoError(t, apiScp.DefinitionRepository().Sink().Create(&sink, now, by, "create").Do(t.Context()).Err())
@@ -108,7 +108,61 @@ func TestSourceSettings_CustomRolesReachNoSink(t *testing.T) {
 	require.ErrorContains(t, err, "a rotation of the secret of a source with sinks")
 
 	master := sourceScope{token: guestMasterToken(), key: sinkKey.SourceKey}
-	require.NoError(t, svc.refuseCustomRolesWithSinks(ctx, master, "change"), "a master token is not limited")
+	require.NoError(t, svc.refuseCustomRolesWithSinks(ctx, master.token, master.key, "change"), "a master token is not limited")
+}
+
+// A deleted sink comes back by an undelete, fed by the address its source has then: it counts as a sink of the source.
+func TestCustomRoles_ADeletedSinkCounts(t *testing.T) {
+	t.Parallel()
+
+	svc, fedKey, apiScp := sourceWithSink(t)
+	by := definition.ByFromToken(keboola.Token{ID: "1"})
+	now := apiScp.Clock().Now()
+	sinks, err := svc.definition.Sink().List(fedKey).Do(t.Context()).All()
+	require.NoError(t, err)
+	require.Len(t, sinks, 1)
+	require.NoError(t, apiScp.DefinitionRepository().Sink().SoftDelete(sinks[0].SinkKey, now, by).Do(t.Context()).Err())
+
+	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
+	person := sourceScope{token: customRoleToken(), key: fedKey}
+
+	one, err := svc.GetSource(ctx, person, &api.GetSourcePayload{})
+	require.NoError(t, err)
+	assert.Nil(t, one.HTTP, "no address while the only sink is deleted")
+
+	_, err = svc.RotateSourceSecret(ctx, person, &api.RotateSourceSecretPayload{})
+	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
+}
+
+// A new source takes over the versions of a deleted one with the same ID, its old secrets among them, so a person with
+// custom roles may not create a source over a deleted one which had a sink.
+func TestCreateSource_CustomRolesReplaceNoSourceWithSinks(t *testing.T) {
+	t.Parallel()
+
+	svc, fedKey, apiScp := sourceWithSink(t)
+	by := definition.ByFromToken(keboola.Token{ID: "1"})
+	now := apiScp.Clock().Now()
+	require.NoError(t, apiScp.DefinitionRepository().Source().SoftDelete(fedKey, now, by).Do(t.Context()).Err())
+
+	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
+	person := sourceScope{token: customRoleToken(), key: fedKey}
+	create := func(id key.SourceID) (err error) {
+		// Past the guard a task starts, which this scope cannot do.
+		defer func() {
+			if recover() != nil {
+				err = nil
+			}
+		}()
+		_, err = svc.CreateSource(ctx, person, &api.CreateSourcePayload{
+			SourceID: &id, Name: "again", Type: definition.SourceTypeHTTP,
+		})
+		return err
+	}
+
+	err := create(fedKey.SourceID)
+	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
+	require.ErrorContains(t, err, "a replacement of a source with sinks")
+	require.NoError(t, create("a-new-one"))
 }
 
 // Another type gets a new secret, so a person with custom roles may not switch the type of a source which has a sink.
@@ -224,7 +278,7 @@ func TestCustomRolesGuards_AMasterTokenIsNotLimited(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("{}"))
 	d := sourceScope{token: token, key: key, req: req}
 
-	require.NoError(t, svc.refuseCustomRolesWithSinks(t.Context(), d, "a change"))
+	require.NoError(t, svc.refuseCustomRolesWithSinks(t.Context(), d.token, d.key, "a change"))
 	one, err := svc.GetSource(t.Context(), d, &api.GetSourcePayload{})
 	require.NoError(t, err)
 	assert.NotNil(t, one.HTTP)

@@ -10,7 +10,6 @@ import (
 
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
-	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/iterator"
 	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
@@ -37,7 +36,8 @@ type authorizedCtxKey struct{}
 // or changes a sink, its statistics included, also through its source, and every unknown one is refused. TestSource,
 // which shows the sinks of its source, UpdateSourceSettings and RollbackSourceVersion, whose source settings are the
 // defaults of those sinks, RotateSourceSecret and UpdateSource with another type, which change the address records reach
-// those sinks by, refuse in the operation when the source has a sink.
+// those sinks by, refuse in the operation when the source has a sink, as CreateSource does over a deleted source with
+// one. A deleted sink counts in all of them but TestSource, which shows nothing of it.
 func opensToCustomRoles(method string) bool {
 	switch method {
 	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
@@ -110,21 +110,17 @@ func isCustomRolesOnly(token keboola.Token) bool {
 	return token.IsCustomRoleToken && !token.IsMaster
 }
 
-// hideSinkAddresses removes the address of every source which has a sink from an answer to a person with custom roles
-// only: the address holds the secret which lets records into those sinks, which this person may not manage. sinks
-// lists the sinks under a key, the live ones or the deleted ones as the sources are.
-func hideSinkAddresses(
-	ctx context.Context,
-	token keboola.Token,
-	parent any,
-	sinks func(any, ...iterator.Option) iterator.DefinitionT[definition.Sink],
-	sources ...*api.Source,
+// hideSinkAddresses removes the address of every source which has a sink, a deleted one too, from an answer to a person
+// with custom roles only: the address holds the secret which lets records into those sinks, which this person may not
+// manage. parent is the key all the sources are under.
+func (s *service) hideSinkAddresses(
+	ctx context.Context, token keboola.Token, parent any, sources ...*api.Source,
 ) error {
 	if !isCustomRolesOnly(token) || len(sources) == 0 {
 		return nil
 	}
 
-	all, err := sinks(parent).Do(ctx).All()
+	all, err := s.ownedSinks(ctx, parent)
 	if err != nil {
 		return err
 	}
@@ -144,13 +140,13 @@ func hideSinkAddresses(
 // refuseCustomRolesWithSinks refuses a person with custom roles only an operation on a source which reaches its sinks.
 // change names the operation in the error.
 func (s *service) refuseCustomRolesWithSinks(
-	ctx context.Context, d dependencies.SourceRequestScope, change string,
+	ctx context.Context, token keboola.Token, source key.SourceKey, change string,
 ) error {
-	if !isCustomRolesOnly(d.StorageAPIToken()) {
+	if !isCustomRolesOnly(token) {
 		return nil
 	}
 
-	sinks, err := s.definition.Sink().List(d.SourceKey()).Do(ctx).All()
+	sinks, err := s.ownedSinks(ctx, source)
 	if err != nil {
 		return err
 	}
@@ -160,6 +156,19 @@ func (s *service) refuseCustomRolesWithSinks(
 		))
 	}
 	return nil
+}
+
+// ownedSinks lists the sinks under a key, the deleted ones too: an undelete brings them back under the same address.
+func (s *service) ownedSinks(ctx context.Context, parent any) ([]definition.Sink, error) {
+	live, err := s.definition.Sink().List(parent).Do(ctx).All()
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := s.definition.Sink().ListDeleted(parent).Do(ctx).All()
+	if err != nil {
+		return nil, err
+	}
+	return append(live, deleted...), nil
 }
 
 // authorizeWrite decides whether the request may create, change or delete a source or a sink.
