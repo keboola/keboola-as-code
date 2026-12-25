@@ -51,9 +51,14 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"storage header, padded claims": {map[string]string{storage: padded(workload)}, 403, refusedCode, false},
 		"authorization, padded claims":  {map[string]string{authorization: "Bearer " + padded(workload)}, 403, refusedCode, false},
 		"shortest claims":               {map[string]string{storage: unsignedJWT("system:serviceaccount:")}, 403, refusedCode, false},
-		"storage header, extra words":   {map[string]string{storage: "x Bearer " + workload}, 403, refusedCode, false},
-		"authorization":                 {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
-		"authorization, no scheme":      {map[string]string{authorization: workload}, 403, refusedCode, false},
+		// The token is found after another value too, not only where the claims are the second part.
+		"storage header, after another value": {map[string]string{storage: "123-456-abc," + workload}, 403, refusedCode, false},
+		"authorization, after another value": {
+			map[string]string{authorization: "Bearer 123-456-abc," + workload}, 403, refusedCode, false,
+		},
+		"storage header, extra words": {map[string]string{storage: "x Bearer " + workload}, 403, refusedCode, false},
+		"authorization":               {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
+		"authorization, no scheme":    {map[string]string{authorization: workload}, 403, refusedCode, false},
 		"next to a storage token": {
 			map[string]string{storage: "123-456-abc", authorization: "Bearer " + workload}, 401, "", true,
 		},
