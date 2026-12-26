@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/httpserver/middleware"
 	streamDeps "github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 )
@@ -30,10 +31,6 @@ type workloadCase struct {
 	status  int
 	body    string
 	passed  bool
-}
-
-func caseOf(headers map[string]string, status int, body string, passed bool) workloadCase {
-	return workloadCase{headers: headers, status: status, body: body, passed: passed}
 }
 
 // serviceAccountJWT is an unsigned token with the claims a Kubernetes ServiceAccount token carries, all made up.
@@ -100,11 +97,11 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"authorization, second line":        {authorization: "Bearer " + workload},
 		"authorization under an empty line": {authorization: "Bearer " + workload},
 	}
-	cases["storage header, second line"] = caseOf(map[string]string{storage: "123-456-abc"}, 403, refusedCode, false)
-	cases["authorization, second line"] = caseOf(map[string]string{authorization: "Basic abc"}, 403, refusedCode, false)
-	cases["authorization under an empty line"] = caseOf(
+	cases["storage header, second line"] = workloadCase{map[string]string{storage: "123-456-abc"}, 403, refusedCode, false}
+	cases["authorization, second line"] = workloadCase{map[string]string{authorization: "Basic abc"}, 403, refusedCode, false}
+	cases["authorization under an empty line"] = workloadCase{
 		map[string]string{storage: "", authorization: "Basic abc"}, 403, refusedCode, false,
-	)
+	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -202,7 +199,7 @@ func TestStreamServer_WorkloadTokensOnPublicRoutes(t *testing.T) {
 	}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/v1", nil)
 	require.NoError(t, err)
-	req.Header.Add("Authorization", "Basic abc")
+	req.Header.Add("Authorization", "Bearer 123-456-abc")
 	req.Header.Add("Authorization", "Bearer "+workload)
 	resp, err := ts.Client().Do(req)
 	require.NoError(t, err)
@@ -266,4 +263,27 @@ func TestStreamServer_WorkloadRefusalIsLogged(t *testing.T) {
 
 	logs = refuse("/v1/"+strings.Repeat("b", 500), "client/1.0")
 	assert.NotContains(t, logs, strings.Repeat("b", loggedPathLength), "the path is cut")
+}
+
+// What follows the guard sees no Authorization header which holds a workload token: the test of a source returns the
+// headers of its request.
+func TestRefuseWorkloadTokens_AuthorizationBesideAStorageTokenIsRemoved(t *testing.T) {
+	t.Parallel()
+
+	for authorization, want := range map[string]string{
+		"Bearer " + serviceAccountJWT(): "",
+		"Bearer 123-456-other":          "Bearer 123-456-other",
+	} {
+		var seen http.Header
+		next := http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) { seen = req.Header })
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/branches/default/sources/s/test", nil)
+		req.Header.Set(StorageTokenHeader, "123-456-abc")
+		req.Header.Set(authorizationHeader, authorization)
+
+		refuseWorkloadTokens(log.NewDebugLogger())(next).ServeHTTP(httptest.NewRecorder(), req)
+
+		require.NotNil(t, seen)
+		assert.Equal(t, want, seen.Get(authorizationHeader))
+		assert.Equal(t, "123-456-abc", seen.Get(StorageTokenHeader))
+	}
 }
