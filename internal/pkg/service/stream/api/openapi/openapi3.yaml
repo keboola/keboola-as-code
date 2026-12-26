@@ -29,6 +29,7 @@ paths:
             responses:
                 "301":
                     description: Moved Permanently response.
+            security: []
     /v1:
         get:
             tags:
@@ -46,6 +47,7 @@ paths:
                             example:
                                 api: stream
                                 documentation: https://stream.keboola.com/v1/documentation
+            security: []
     /v1/branches/{branchId}/aggregation/sources:
         get:
             tags:
@@ -4355,7 +4357,7 @@ components:
                     type: string
                     description: URL of the HTTP source. Contains secret used for authentication.
                     example: https://stream-in.keboola.com/EXAMPLE-SECRET-PLACEHOLDER-XXXXXXXXXXXXXXXXXXXXX
-            description: HTTP source details for "type" = "http".
+            description: 'HTTP source details for "type" = "http". Not returned to a person whose only roles are custom roles if the source has a sink: the secret lets records into it.'
             example:
                 url: https://stream-in.keboola.com/EXAMPLE-SECRET-PLACEHOLDER-XXXXXXXXXXXXXXXXXXXXX
             required:
@@ -4576,7 +4578,7 @@ components:
                     type: string
                     description: Endpoint URL with the secret embedded as the last path segment. Convenient for SDKs that authenticate by URL only. The OpenTelemetry SDK automatically appends /v1/logs, /v1/metrics, or /v1/traces based on the signal type — do not append a signal path yourself. Most SDK exporters reject or silently strip the suffix.
                     example: https://stream-in.keboola.com/otlp/123/my-source/EXAMPLE-SECRET-PLACEHOLDER-XXXXXXXXXXXXXXXXXXXXX
-            description: OTLP/HTTP source details for "type" = "otlp".
+            description: 'OTLP/HTTP source details for "type" = "otlp". Not returned to a person whose only roles are custom roles if the source has a sink: the secret lets records into it.'
             example:
                 url: https://stream-in.keboola.com/otlp/123/my-source/EXAMPLE-SECRET-PLACEHOLDER-XXXXXXXXXXXXXXXXXXXXX
                 baseUrl: https://stream-in.keboola.com/otlp/123/my-source

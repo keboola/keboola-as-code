@@ -24,6 +24,7 @@ paths:
                     description: Moved Permanently response.
             schemes:
                 - https
+            security: []
     /v1:
         get:
             tags:
@@ -41,6 +42,7 @@ paths:
                             - documentation
             schemes:
                 - https
+            security: []
     /v1/branches/{branchId}/aggregation/sources:
         get:
             tags:
@@ -193,6 +195,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -245,6 +249,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "202":
                     description: Accepted response.
@@ -286,6 +292,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: UpdateSourceRequestBody
                   in: body
                   required: true
@@ -333,6 +341,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "202":
                     description: Accepted response.
@@ -375,6 +385,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "202":
                     description: Accepted response.
@@ -420,6 +432,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -464,6 +478,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -498,6 +514,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: UpdateSourceSettingsRequestBody
                   in: body
                   required: true
@@ -559,6 +577,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -599,6 +619,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: CreateSinkRequestBody
                   in: body
                   required: true
@@ -665,11 +687,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -714,11 +740,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "202":
                     description: Accepted response.
@@ -760,11 +790,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: UpdateSinkRequestBody
                   in: body
                   required: true
@@ -812,11 +846,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "202":
                     description: Accepted response.
@@ -859,11 +897,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "202":
                     description: Accepted response.
@@ -906,11 +948,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -945,11 +991,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: UpdateSinkSettingsRequestBody
                   in: body
                   required: true
@@ -997,11 +1047,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -1041,11 +1095,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -1083,11 +1141,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -1126,11 +1188,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "202":
                     description: Accepted response.
@@ -1187,11 +1253,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -1230,11 +1300,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: versionNumber
                   in: path
                   description: Version number counted from 1.
@@ -1282,11 +1356,15 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: sinkId
                   in: path
                   description: Unique ID of the sink.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: versionNumber
                   in: path
                   description: Version number counted from 1.
@@ -1349,6 +1427,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -1390,6 +1470,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -1451,6 +1533,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -1499,6 +1583,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "202":
                     description: Accepted response.
@@ -1555,6 +1641,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
             responses:
                 "200":
                     description: OK response.
@@ -1593,6 +1681,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: versionNumber
                   in: path
                   description: Version number counted from 1.
@@ -1640,6 +1730,8 @@ paths:
                   description: Unique ID of the source.
                   required: true
                   type: string
+                  maxLength: 48
+                  minLength: 1
                 - name: versionNumber
                   in: path
                   description: Version number counted from 1.
@@ -2681,7 +2773,7 @@ definitions:
                 type: string
                 description: URL of the HTTP source. Contains secret used for authentication.
                 example: https://stream-in.keboola.com/EXAMPLE-SECRET-PLACEHOLDER-XXXXXXXXXXXXXXXXXXXXX
-        description: HTTP source details for "type" = "http".
+        description: 'HTTP source details for "type" = "http". Not returned to a person whose only roles are custom roles if the source has a sink: the secret lets records into it.'
         example:
             url: https://stream-in.keboola.com/EXAMPLE-SECRET-PLACEHOLDER-XXXXXXXXXXXXXXXXXXXXX
         required:
@@ -2769,7 +2861,7 @@ definitions:
                 type: string
                 description: Endpoint URL with the secret embedded as the last path segment. Convenient for SDKs that authenticate by URL only. The OpenTelemetry SDK automatically appends /v1/logs, /v1/metrics, or /v1/traces based on the signal type — do not append a signal path yourself. Most SDK exporters reject or silently strip the suffix.
                 example: https://stream-in.keboola.com/otlp/123/my-source/EXAMPLE-SECRET-PLACEHOLDER-XXXXXXXXXXXXXXXXXXXXX
-        description: OTLP/HTTP source details for "type" = "otlp".
+        description: 'OTLP/HTTP source details for "type" = "otlp". Not returned to a person whose only roles are custom roles if the source has a sink: the secret lets records into it.'
         example:
             url: https://stream-in.keboola.com/otlp/123/my-source/EXAMPLE-SECRET-PLACEHOLDER-XXXXXXXXXXXXXXXXXXXXX
             baseUrl: https://stream-in.keboola.com/otlp/123/my-source

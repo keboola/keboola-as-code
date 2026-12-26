@@ -1,0 +1,274 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
+	kbauthz "github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
+
+	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
+	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/iterator"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/op"
+	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
+)
+
+// Goa methods of sources which more than one classification names.
+const (
+	methodCreateSource          = "CreateSource"
+	methodUpdateSource          = "UpdateSource"
+	methodUpdateSourceSettings  = "UpdateSourceSettings"
+	methodRotateSourceSecret    = "RotateSourceSecret"
+	methodRollbackSourceVersion = "RollbackSourceVersion"
+
+	// featureProtectedDefaultBranch is the project feature of a protected default branch.
+	featureProtectedDefaultBranch = "protected-default-branch"
+)
+
+// authorizedCtxKey marks a request whose right Connection has already granted, so it is not asked again.
+type authorizedCtxKey struct{}
+
+// credentialRefusedError is the answer for a credential which Connection does not accept.
+type credentialRefusedError struct{}
+
+func (credentialRefusedError) Error() string     { return "the token is not accepted" }
+func (credentialRefusedError) ErrorName() string { return "unauthorized" }
+func (credentialRefusedError) StatusCode() int   { return http.StatusUnauthorized }
+
+// opensToCustomRoles lists the endpoints of sources which touch no sink. It is fail-closed: every endpoint which reads
+// or changes a sink, its statistics included, also through its source, and every unknown one is refused. TestSource,
+// which shows the sinks of its source, UpdateSourceSettings and RollbackSourceVersion, whose source settings are the
+// defaults of those sinks, RotateSourceSecret and UpdateSource with another type, which change the address records reach
+// those sinks by, refuse in the operation when the source has a sink, as CreateSource does over a deleted source with
+// one. A deleted sink counts in all of them but TestSource, which shows nothing of it.
+func opensToCustomRoles(method string) bool {
+	switch method {
+	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
+		"SourceVersionDetail", "GetTask", methodCreateSource, methodUpdateSource, methodUpdateSourceSettings,
+		methodRotateSourceSecret, methodRollbackSourceVersion:
+		return true
+	default:
+		return false
+	}
+}
+
+// isWrite lists the endpoints which create, change or delete a source or a sink, the ones which call authorizeWrite.
+func isWrite(method string) bool {
+	switch method {
+	case methodCreateSource, methodUpdateSource, "DeleteSource", methodUpdateSourceSettings, "SourceStatisticsClear",
+		"DisableSource", "EnableSource", methodRotateSourceSecret, "UndeleteSource", methodRollbackSourceVersion,
+		"CreateSink", "UpdateSink", "DeleteSink", "UpdateSinkSettings", "SinkStatisticsClear", "DisableSink",
+		"EnableSink", "UndeleteSink", "RollbackSinkVersion":
+		return true
+	default:
+		return false
+	}
+}
+
+// admit applies the rule of the master token to a request whose project scope was built without it, and asks
+// Connection in an enforced project before anything of the request is read or stored, the record of its branch
+// included. A master token passes to reads, a change of it is asked here. A person with custom roles only passes to
+// the endpoints of sources, where Connection decides. It reports whether the right has been granted.
+func (s *service) admit(
+	ctx context.Context, pubReqScp dependencies.PublicRequestScope, token keboola.Token, method string,
+) (bool, error) {
+	enforced := kbauthz.StageOf(token.Owner.Features) == kbauthz.StageEnforced
+	if token.IsMaster {
+		// Elsewhere the rule of the service decides, in the operation.
+		if !enforced || !isWrite(method) {
+			return false, nil
+		}
+		if err := authorize(ctx, pubReqScp, token, s.adminError); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	// Outside an enforced project there is no answer to decide with.
+	if !token.IsCustomRoleToken || !enforced {
+		return false, commonDeps.MasterTokenRequiredError{}
+	}
+
+	// A new source is announced by an event, which platform telemetry reads. Connection does not take the event from
+	// custom roles in a project with a protected default branch, and Stream works there only.
+	if method == methodCreateSource && slices.Contains(token.Owner.Features, featureProtectedDefaultBranch) {
+		return false, svcerrors.NewForbiddenError(errors.New(
+			"custom roles cannot create a source in a project with a protected default branch",
+		))
+	}
+
+	if !opensToCustomRoles(method) {
+		return false, svcerrors.NewForbiddenError(errors.New(
+			"custom roles allow to manage sources only, sinks need a role in the project",
+		))
+	}
+
+	if err := authorize(ctx, pubReqScp, token, errors.New("you are not allowed to manage sources")); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// isCustomRolesOnly reports a person who has custom roles only: a token of them which is no master token.
+func isCustomRolesOnly(token keboola.Token) bool {
+	return token.IsCustomRoleToken && !token.IsMaster
+}
+
+// hideSinkAddresses removes the address of every source which has a sink, a deleted one too, from an answer to a person
+// with custom roles only: the address holds the secret which lets records into those sinks, which this person may not
+// manage. branch is the branch of the sources.
+func (s *service) hideSinkAddresses(
+	ctx context.Context, token keboola.Token, branch key.BranchKey, sources ...*api.Source,
+) error {
+	if !isCustomRolesOnly(token) {
+		return nil
+	}
+
+	for _, source := range sources {
+		fed, err := s.hasSinks(ctx, key.SourceKey{BranchKey: branch, SourceID: source.SourceID})
+		if err != nil {
+			return err
+		}
+		if fed {
+			source.HTTP, source.Otlp = nil, nil
+		}
+	}
+
+	return nil
+}
+
+// refuseCustomRolesWithSinks refuses a person with custom roles only an operation on a source which reaches its sinks.
+// change names the operation in the error.
+func (s *service) refuseCustomRolesWithSinks(
+	ctx context.Context, token keboola.Token, source key.SourceKey, change string,
+) error {
+	if !isCustomRolesOnly(token) {
+		return nil
+	}
+
+	fed, err := s.hasSinks(ctx, source)
+	if err != nil {
+		return err
+	}
+	if fed {
+		return svcerrors.NewForbiddenError(errors.Errorf(
+			"custom roles allow to manage sources only, %s of a source with sinks needs a role in the project", change,
+		))
+	}
+	return nil
+}
+
+// hasSinks reports a source which has a sink. A deleted one counts: an undelete brings it back under the same address.
+func (s *service) hasSinks(ctx context.Context, source key.SourceKey) (bool, error) {
+	count := s.definition.Sink().CountWithDeleted(source).Do(ctx)
+	if err := count.Err(); err != nil {
+		return false, err
+	}
+	return count.Result() > 0, nil
+}
+
+// ownedSinks lists the sinks of a source, the deleted ones too.
+// Every page of both lists is read at one revision: a sink which is deleted or undeleted meanwhile is in one of them.
+func (s *service) ownedSinks(ctx context.Context, source key.SourceKey) ([]definition.Sink, error) {
+	// An iterator takes the revision of each next page from the page before, so the revision is taken up front.
+	count := s.definition.Sink().List(source).CountAll().Do(ctx)
+	if err := count.Err(); err != nil {
+		return nil, err
+	}
+	revision := iterator.WithRev(count.Header().Revision)
+
+	live, err := s.definition.Sink().List(source, revision).Do(ctx).All()
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := s.definition.Sink().ListDeleted(source, revision).Do(ctx).All()
+	if err != nil {
+		return nil, err
+	}
+	return append(live, deleted...), nil
+}
+
+// sinksLockName is the lock under which the sinks of a source are created and changed.
+func sinksLockName(source key.SourceKey) string {
+	return fmt.Sprintf("api.source.sinks.%s", source)
+}
+
+// writeSource writes a source. change names an operation which must not reach a sink, empty for any other. For a person
+// with custom roles only such an operation is checked once more under the lock under which sinks of the source are
+// created, and the write requires that lock. A task holds its own lock already and nobody waits for one of those, so
+// this is the only lock a write waits for.
+func (s *service) writeSource(
+	ctx context.Context,
+	token keboola.Token,
+	source key.SourceKey,
+	change string,
+	write *op.AtomicOp[definition.Source],
+) (definition.Source, error) {
+	if change == "" || !isCustomRolesOnly(token) {
+		return write.Do(ctx).ResultOrErr()
+	}
+
+	lock := s.locks.NewMutex(sinksLockName(source))
+	if err := lock.Lock(ctx); err != nil {
+		return definition.Source{}, err
+	}
+	defer func() {
+		if err := lock.Unlock(context.WithoutCancel(ctx)); err != nil {
+			s.logger.Warnf(ctx, "cannot unlock lock %q: %s", lock.Key(), err)
+		}
+	}()
+
+	if err := s.refuseCustomRolesWithSinks(ctx, token, source, change); err != nil {
+		return definition.Source{}, err
+	}
+	return write.RequireLock(lock).Do(ctx).ResultOrErr()
+}
+
+// authorizeWrite decides whether the request may create, change or delete a source or a sink.
+func (s *service) authorizeWrite(ctx context.Context, d dependencies.ProjectRequestScope) error {
+	if authorized, _ := ctx.Value(authorizedCtxKey{}).(bool); authorized {
+		return nil
+	}
+	return authorize(ctx, d, d.StorageAPIToken(), s.adminError)
+}
+
+// authorize asks for stream:source:manage by the authorization stage of the project. byRule is the refusal of the rule
+// of the service, which is what canWrite says.
+func authorize(ctx context.Context, d dependencies.PublicRequestScope, token keboola.Token, byRule error) error {
+	// Without a subject there is nothing to ask about, which is no answer where Connection decides.
+	subject, _ := ctx.Value(dependencies.AuthzSubjectCtxKey).(kbauthz.Subject)
+
+	decisions, err := d.AuthzCheck().Decide(ctx, kbauthz.Question{
+		ProjectFeatures: token.Owner.Features,
+		Subject:         subject,
+		Checks:          []kbauthz.Check{{Action: kbauthz.ActionStreamSourceManage}},
+		Rule:            func(kbauthz.Check) bool { return canWrite(token) },
+	})
+	switch {
+	case errors.Is(err, kbauthz.ErrSubjectInvalid):
+		return credentialRefusedError{}
+	case err != nil && ctx.Err() != nil:
+		// The caller left or the deadline of the request passed, which is no fault of the check.
+		return ctx.Err()
+	case err != nil:
+		d.Logger().Errorf(ctx, "authorization check failed: %s", err)
+		return svcerrors.WrapWithStatusCode(errors.New("authorization cannot be checked"), http.StatusServiceUnavailable)
+	}
+
+	// One check was asked, so there is one decision.
+	if decision := decisions[0]; !decision.Allowed {
+		if decision.Source == kbauthz.SourceConnection {
+			d.Logger().Infof(ctx, "managing streams is denied by %q", decision.DeniedBy)
+			return svcerrors.NewForbiddenError(errors.New("you are not allowed to manage streams"))
+		}
+		return svcerrors.NewForbiddenError(byRule)
+	}
+
+	return nil
+}

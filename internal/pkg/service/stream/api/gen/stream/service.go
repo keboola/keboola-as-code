@@ -430,7 +430,9 @@ type GetTaskPayload struct {
 	TaskID          TaskID
 }
 
-// HTTP source details for "type" = "http".
+// HTTP source details for "type" = "http". Not returned to a person whose only
+// roles are custom roles if the source has a sink: the secret lets records
+// into it.
 type HTTPSource struct {
 	// URL of the HTTP source. Contains secret used for authentication.
 	URL string
@@ -527,7 +529,9 @@ type ListSourcesPayload struct {
 // OTLP signal type — one of logs, metrics, or traces.
 type OTLPSignal string
 
-// OTLP/HTTP source details for "type" = "otlp".
+// OTLP/HTTP source details for "type" = "otlp". Not returned to a person whose
+// only roles are custom roles if the source has a sink: the secret lets
+// records into it.
 type OTLPSource struct {
 	// Endpoint URL with the secret embedded as the last path segment. Convenient
 	// for SDKs that authenticate by URL only. The OpenTelemetry SDK automatically

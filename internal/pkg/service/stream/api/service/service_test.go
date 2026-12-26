@@ -2,11 +2,18 @@ package service
 
 import (
 	"context"
+	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
+	kbauthz "github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
 	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
@@ -18,15 +25,32 @@ import (
 type tokenOnlyScope struct {
 	dependencies.SinkRequestScope
 	token keboola.Token
+	// authzCheck is the client of the authorization check, nil is switched off.
+	authzCheck *kbauthz.Client
+}
+
+type writeHandler struct {
+	name string
+	call func(ctx context.Context, svc *service, d tokenOnlyScope) error
 }
 
 func (s tokenOnlyScope) StorageAPIToken() keboola.Token {
 	return s.token
 }
 
-type writeHandler struct {
-	name string
-	call func(ctx context.Context, svc *service, d tokenOnlyScope) error
+func (s tokenOnlyScope) AuthzCheck() *kbauthz.Client {
+	if s.authzCheck != nil {
+		return s.authzCheck
+	}
+	client, err := kbauthz.Disabled(kbauthz.RecorderFunc(func(context.Context, kbauthz.Comparison) {}))
+	if err != nil {
+		panic(err)
+	}
+	return client
+}
+
+func (s tokenOnlyScope) Logger() log.Logger {
+	return log.NewNopLogger()
 }
 
 func writeHandlers() []writeHandler {
@@ -145,4 +169,42 @@ func TestWriteHandlersCheckRole(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Every write handler asks Connection in an enforced project: with a refusal even an administrator is refused.
+func TestWriteHandlersAskConnection(t *testing.T) {
+	t.Parallel()
+
+	identity := filepath.Join(t.TempDir(), "identity")
+	require.NoError(t, os.WriteFile(identity, []byte("identity"), 0o600))
+	connection := answering("deny")
+	connection.address = "https://connection.test"
+	client, err := kbauthz.NewClient(kbauthz.Config{
+		ConnectionURL:           "https://connection.test",
+		ServiceAccountTokenPath: identity,
+		HTTPClient:              &http.Client{Transport: connection},
+		Timeout:                 time.Second,
+		ShadowTimeout:           time.Second,
+		ShadowConcurrency:       1,
+		Recorder:                kbauthz.RecorderFunc(func(context.Context, kbauthz.Comparison) {}),
+	})
+	require.NoError(t, err)
+
+	ctx := context.WithValue(t.Context(), dependencies.AuthzSubjectCtxKey, kbauthz.Subject{
+		ProjectID: 123, Credential: kbauthz.NewCredential("1-2-secret"), ClientIP: "203.0.113.7",
+	})
+	d := tokenOnlyScope{
+		token: keboola.Token{
+			Admin: &keboola.TokenAdmin{Role: "admin"},
+			Owner: keboola.TokenOwner{ID: 123, Features: keboola.Features{kbauthz.FeatureCompatible}},
+		},
+		authzCheck: client,
+	}
+	svc := &service{adminError: errors.New("only admin token can do write operations on streams")}
+
+	for _, h := range writeHandlers() {
+		err := callWriteHandler(ctx, h, svc, d)
+		assert.True(t, errors.As(err, &svcerrors.ForbiddenError{}), "%s: unexpected result %v", h.name, err)
+	}
+	assert.Len(t, connection.calls(), len(writeHandlers()))
 }

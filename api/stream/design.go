@@ -1008,7 +1008,7 @@ var SourceResponse = func() {
 var Source = Type("Source", func() {
 	SourceResponse()
 	// HTTP and OTLP source examples are mutually exclusive — a real response
-	// carries exactly one of the type-specific blocks. Providing two named
+	// carries at most one of the type-specific blocks. Providing two named
 	// examples keeps the OpenAPI documentation from suggesting the impossible
 	// "type: http with both http and otlp blocks" shape that Goa would otherwise
 	// auto-synthesize from the optional attributes.
@@ -1245,7 +1245,7 @@ var SourceFields = func(op OperationType) {
 // HTTP Source----------------------------------------------------------------------------------------------------------
 
 var HTTPSource = Type("HTTPSource", func() {
-	Description(fmt.Sprintf(`HTTP source details for "type" = "%s".`, definition.SourceTypeHTTP))
+	Description(fmt.Sprintf(`HTTP source details for "type" = "%s". Not returned to a person whose only roles are custom roles if the source has a sink: the secret lets records into it.`, definition.SourceTypeHTTP))
 	Attribute("url", String, func() {
 		Description("URL of the HTTP source. Contains secret used for authentication.")
 		Example("https://stream-in.keboola.com/EXAMPLE-SECRET-PLACEHOLDER-XXXXXXXXXXXXXXXXXXXXX")
@@ -1256,7 +1256,7 @@ var HTTPSource = Type("HTTPSource", func() {
 // OTLP Source----------------------------------------------------------------------------------------------------------
 
 var OTLPSource = Type("OTLPSource", func() {
-	Description(fmt.Sprintf(`OTLP/HTTP source details for "type" = "%s".`, definition.SourceTypeOTLP))
+	Description(fmt.Sprintf(`OTLP/HTTP source details for "type" = "%s". Not returned to a person whose only roles are custom roles if the source has a sink: the secret lets records into it.`, definition.SourceTypeOTLP))
 	Attribute("url", String, func() {
 		Description("Endpoint URL with the secret embedded as the last path segment. " +
 			"Convenient for SDKs that authenticate by URL only. " +

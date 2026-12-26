@@ -42,8 +42,11 @@ package dependencies
 
 import (
 	"net/http"
+	"net/netip"
 	"net/url"
 	"time"
+
+	kbauthz "github.com/keboola/keboola-sdk-go/v2/pkg/keboola/authz"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	aggregationRepo "github.com/keboola/keboola-as-code/internal/pkg/service/stream/aggregation/repository"
@@ -111,6 +114,12 @@ type APIScope interface {
 	// programmatic-token exchange; nil in production (the SDK falls back to
 	// http.DefaultClient), set by tests via dependencies.WithMockedExchangerHTTPClient.
 	ExchangerHTTPClient() *http.Client
+	// AuthzCheck asks for the right to manage streams, by the authorization stage of the project.
+	AuthzCheck() *kbauthz.Client
+	// AuthzCheckEnabled reports the switch of the check (see config.AuthzCheck), off by default.
+	AuthzCheckEnabled() bool
+	// AuthzTrustedProxies are the networks of the proxies through which the address of the user is read.
+	AuthzTrustedProxies() []netip.Prefix
 }
 
 type PublicRequestScope interface {

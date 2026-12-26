@@ -76,7 +76,13 @@ func NewServer(ctx context.Context, d dependencies.APIScope, cfg config.Config) 
 					if !ok {
 						return nil, errors.New("invalid public scope type")
 					}
-					return dependencies.NewProjectRequestScope(ctx, pubScp, token)
+					// The same requirement as the authentication has, so the scope carries the project of a person with
+					// custom roles too.
+					var opts []dependencies.ProjectRequestScopeOption
+					if pubScp.AuthzCheckEnabled() {
+						opts = append(opts, dependencies.AllowNonMasterToken())
+					}
+					return dependencies.NewProjectRequestScope(ctx, pubScp, token, opts...)
 				},
 				AttributeExtractor: func(projectScope any) []attribute.KeyValue {
 					if ps, ok := projectScope.(dependencies.ProjectRequestScope); ok {

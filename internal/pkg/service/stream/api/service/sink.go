@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -25,8 +24,8 @@ import (
 
 //nolint:dupl // CreateSource method is similar
 func (s *service) CreateSink(ctx context.Context, d dependencies.SourceRequestScope, payload *api.CreateSinkPayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	// Create entity
@@ -48,7 +47,7 @@ func (s *service) CreateSink(ctx context.Context, d dependencies.SourceRequestSc
 		ObjectKey: sink.SinkKey,
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Lock: create/modify only one sink per source at a time
-			lock := s.locks.NewMutex(fmt.Sprintf("api.source.sinks.%s", sink.SourceKey))
+			lock := s.locks.NewMutex(sinksLockName(sink.SourceKey))
 			if err := lock.Lock(ctx); err != nil {
 				return task.ErrResult(err)
 			}
@@ -119,8 +118,8 @@ func (s *service) ListDeletedSinks(ctx context.Context, scope dependencies.Sourc
 }
 
 func (s *service) UpdateSink(ctx context.Context, d dependencies.SinkRequestScope, payload *api.UpdateSinkPayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	// Get the change description
@@ -153,7 +152,7 @@ func (s *service) UpdateSink(ctx context.Context, d dependencies.SinkRequestScop
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Lock: create/modify only one sink per source at a time
-			lock := s.locks.NewMutex(fmt.Sprintf("api.source.sinks.%s", sink.SourceKey))
+			lock := s.locks.NewMutex(sinksLockName(sink.SourceKey))
 			if err := lock.Lock(ctx); err != nil {
 				return task.ErrResult(err)
 			}
@@ -181,8 +180,8 @@ func (s *service) UpdateSink(ctx context.Context, d dependencies.SinkRequestScop
 }
 
 func (s *service) DeleteSink(ctx context.Context, d dependencies.SinkRequestScope, _ *api.DeleteSinkPayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	// Quick check before the task
@@ -223,8 +222,8 @@ func (s *service) GetSinkSettings(ctx context.Context, d dependencies.SinkReques
 }
 
 func (s *service) UpdateSinkSettings(ctx context.Context, d dependencies.SinkRequestScope, payload *api.UpdateSinkSettingsPayload) (*api.Task, error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	// Quick check before the task
@@ -355,8 +354,8 @@ func (s *service) SinkStatisticsFiles(ctx context.Context, d dependencies.SinkRe
 }
 
 func (s *service) SinkStatisticsClear(ctx context.Context, d dependencies.SinkRequestScope, payload *api.SinkStatisticsClearPayload) (err error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return err
 	}
 
 	if err := s.sinkMustExist(ctx, d.SinkKey()); err != nil {
@@ -370,8 +369,8 @@ func (s *service) SinkStatisticsClear(ctx context.Context, d dependencies.SinkRe
 }
 
 func (s *service) DisableSink(ctx context.Context, d dependencies.SinkRequestScope, payload *api.DisableSinkPayload) (res *api.Task, err error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	if err := s.sinkMustExist(ctx, d.SinkKey()); err != nil {
@@ -402,8 +401,8 @@ func (s *service) DisableSink(ctx context.Context, d dependencies.SinkRequestSco
 }
 
 func (s *service) EnableSink(ctx context.Context, d dependencies.SinkRequestScope, payload *api.EnableSinkPayload) (res *api.Task, err error) {
-	if !canWrite(d.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, d); err != nil {
+		return nil, err
 	}
 
 	if err := s.sinkMustExist(ctx, d.SinkKey()); err != nil {
@@ -434,8 +433,8 @@ func (s *service) EnableSink(ctx context.Context, d dependencies.SinkRequestScop
 }
 
 func (s *service) UndeleteSink(ctx context.Context, scope dependencies.SinkRequestScope, payload *api.UndeleteSinkPayload) (res *api.Task, err error) {
-	if !canWrite(scope.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, scope); err != nil {
+		return nil, err
 	}
 
 	if err := s.sourceMustExist(ctx, scope.SourceKey()); err != nil {
@@ -497,8 +496,8 @@ func (s *service) SinkVersionDetail(ctx context.Context, scope dependencies.Sink
 }
 
 func (s *service) RollbackSinkVersion(ctx context.Context, scope dependencies.SinkRequestScope, payload *api.RollbackSinkVersionPayload) (res *api.Task, err error) {
-	if !canWrite(scope.StorageAPIToken()) {
-		return nil, svcerrors.NewForbiddenError(s.adminError)
+	if err := s.authorizeWrite(ctx, scope); err != nil {
+		return nil, err
 	}
 
 	if err := s.sinkVersionMustExist(ctx, scope.SinkKey(), payload.VersionNumber); err != nil {
