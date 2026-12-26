@@ -19,18 +19,18 @@ import (
 	streamDeps "github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 )
 
-// unsignedJWT is a synthetic token: only its subject matters to the service.
-func unsignedJWT(subject string) string {
-	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"` + subject + `"}`))
-	return "eyJhbGciOiJub25lIn0." + payload + ".signature"
-}
-
 // workloadCase is one request and what comes of it.
 type workloadCase struct {
 	headers map[string]string
 	status  int
 	body    string
 	passed  bool
+}
+
+// unsignedJWT is a synthetic token: only its subject matters to the service.
+func unsignedJWT(subject string) string {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"` + subject + `"}`))
+	return "eyJhbGciOiJub25lIn0." + payload + ".signature"
 }
 
 // serviceAccountJWT is an unsigned token with the claims a Kubernetes ServiceAccount token carries, all made up.
