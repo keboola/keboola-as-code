@@ -204,6 +204,15 @@ func (pw *Writer) WriteErrorPage(w http.ResponseWriter, req *http.Request, app *
 	pw.writeErrorPage(w, req, newErrorPageData(app, status, details, exceptionID))
 }
 
+func (pw *Writer) WriteSignInErrorPage(w http.ResponseWriter, req *http.Request, app *api.AppConfig, status int, details, exceptionID string) {
+	data := newErrorPageData(app, status, details, exceptionID)
+	data.Title = "The sign-in did not complete"
+	data.Guidance = "Open the app to sign in again."
+	data.Retryable = false
+	data.OpenApp = app != nil
+	pw.writeErrorPage(w, req, data)
+}
+
 func newErrorPageData(app *api.AppConfig, status int, details, exceptionID string) *errorPageData {
 	data := &errorPageData{
 		Status:      status,
