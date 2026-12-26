@@ -72,6 +72,10 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"authorization, after another value": {
 			map[string]string{authorization: "Bearer 123-456-abc," + workload}, 403, refusedCode, false,
 		},
+		// Without its signature the claims stand right before the comma which joins another value.
+		"storage header, no signature, joined": {
+			map[string]string{storage: strings.TrimSuffix(workload, ".signature") + ",x"}, 403, refusedCode, false,
+		},
 		"storage header, a later word": {map[string]string{storage: "x y " + workload}, 403, refusedCode, false},
 		"storage header, extra words":  {map[string]string{storage: "x Bearer " + workload}, 403, refusedCode, false},
 		"authorization":                {map[string]string{authorization: "Bearer " + workload}, 403, refusedCode, false},
