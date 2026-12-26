@@ -17,6 +17,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/test"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/test/dummy"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
 // hookKV runs a hook once, right after the first read which match accepts.
@@ -27,12 +28,25 @@ type hookKV struct {
 	once  *sync.Once
 }
 
+// failKV fails every operation which match accepts.
+type failKV struct {
+	etcd.KV
+	match func(etcd.Op) bool
+}
+
 func (k hookKV) Do(ctx context.Context, op etcd.Op) (etcd.OpResponse, error) {
 	response, err := k.KV.Do(ctx, op)
 	if k.match(op) {
 		k.once.Do(k.hook)
 	}
 	return response, err
+}
+
+func (k failKV) Do(ctx context.Context, op etcd.Op) (etcd.OpResponse, error) {
+	if k.match(op) {
+		return etcd.OpResponse{}, errors.New("etcd failed")
+	}
+	return k.KV.Do(ctx, op)
 }
 
 // readsLiveSinks matches a read of the live sinks, alone or in a transaction.
@@ -87,31 +101,81 @@ func TestGetSource_ASinkChangedMeanwhileStillHidesTheAddress(t *testing.T) {
 	}
 }
 
-// The cascade delete lists the sinks: one which is undeleted between the two lists is in the result.
-func TestOwnedSinks_ASinkUndeletedMeanwhileIsListed(t *testing.T) {
+// The cascade delete lists the sinks: one which is undeleted between the two lists, or deleted after the revision of the
+// lists is taken, is in the result.
+func TestOwnedSinks_ASinkChangedMeanwhileIsListed(t *testing.T) {
+	t.Parallel()
+
+	for _, undelete := range []bool{true, false} {
+		name := "deleted meanwhile"
+		if undelete {
+			name = "undeleted meanwhile"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			svc, d := lockedSource(t, sourceOperation{}, true)
+			sinks := d.project.DefinitionRepository().Sink()
+			by, now := definition.ByFromToken(keboola.Token{ID: "1"}), d.project.Clock().Now()
+			sinkKey := sinkOf(t, d)
+			match := readsLiveSinks
+			if undelete {
+				require.NoError(t, sinks.SoftDelete(sinkKey, now, by).Do(t.Context()).Err())
+				// The count which only takes the revision reads no sink: the change comes after the live list.
+				match = func(op etcd.Op) bool { return readsLiveSinks(op) && !op.IsCountOnly() }
+			}
+
+			var changed bool
+			client := d.project.EtcdClient()
+			client.KV = hookKV{KV: client.KV, match: match, once: &sync.Once{}, hook: func() {
+				if undelete {
+					assert.NoError(t, sinks.Undelete(sinkKey, now, by).Do(context.Background()).Err())
+				} else {
+					assert.NoError(t, sinks.SoftDelete(sinkKey, now, by).Do(context.Background()).Err())
+				}
+				changed = true
+			}}
+
+			owned, err := svc.ownedSinks(t.Context(), d.key)
+
+			require.NoError(t, err)
+			require.True(t, changed, "the sink changed during the reads")
+			require.Len(t, owned, 1)
+			assert.Equal(t, sinkKey, owned[0].SinkKey)
+		})
+	}
+}
+
+// The cascade delete cleans up after the deleted sinks too.
+func TestLockAndListAllSinks_ListsADeletedSink(t *testing.T) {
 	t.Parallel()
 
 	svc, d := lockedSource(t, sourceOperation{}, true)
-	sinks := d.project.DefinitionRepository().Sink()
 	by, now := definition.ByFromToken(keboola.Token{ID: "1"}), d.project.Clock().Now()
 	sinkKey := sinkOf(t, d)
-	require.NoError(t, sinks.SoftDelete(sinkKey, now, by).Do(t.Context()).Err())
+	require.NoError(t, d.project.DefinitionRepository().Sink().SoftDelete(sinkKey, now, by).Do(t.Context()).Err())
 
-	// The count which only takes the revision reads no sink.
-	listsLiveSinks := func(op etcd.Op) bool { return readsLiveSinks(op) && !op.IsCountOnly() }
-	var undeleted bool
-	client := d.project.EtcdClient()
-	client.KV = hookKV{KV: client.KV, match: listsLiveSinks, once: &sync.Once{}, hook: func() {
-		assert.NoError(t, sinks.Undelete(sinkKey, now, by).Do(context.Background()).Err())
-		undeleted = true
-	}}
-
-	owned, err := svc.ownedSinks(t.Context(), d.key)
+	unlock, owned, err := svc.lockAndListAllSinks(t.Context(), d.key)
 
 	require.NoError(t, err)
-	require.True(t, undeleted, "the sink was undeleted between the lists")
+	defer unlock()
 	require.Len(t, owned, 1)
 	assert.Equal(t, sinkKey, owned[0].SinkKey)
+}
+
+// Sinks which cannot be counted give no address and permit no guarded change.
+func TestCustomRoles_AFailedCountRefuses(t *testing.T) {
+	t.Parallel()
+
+	svc, d := lockedSource(t, sourceOperation{}, true)
+	sinkOf(t, d)
+	client := d.project.EtcdClient()
+	client.KV = failKV{KV: client.KV, match: readsLiveSinks}
+
+	source, err := svc.GetSource(t.Context(), d, &api.GetSourcePayload{})
+	require.ErrorContains(t, err, "etcd failed")
+	assert.Nil(t, source)
+	require.ErrorContains(t, svc.refuseCustomRolesWithSinks(t.Context(), d.token, d.key, "a change"), "etcd failed")
 }
 
 // sinkOf creates one sink of the source of the scope.
