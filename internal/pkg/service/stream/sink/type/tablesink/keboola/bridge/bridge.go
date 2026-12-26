@@ -58,6 +58,8 @@ type Bridge struct {
 	locks                   *distlock.Provider
 	tokenEncryptor          *cloudencrypt.GenericEncryptor[keboola.Token]
 	credentialsEncryptor    *cloudencrypt.GenericEncryptor[keboola.FileUploadCredentials]
+	tokenRemover            TokenRemover
+	process                 *servicectx.Process
 	jobs                    *etcdop.MirrorMap[bridgeModel.Job, bridgeModel.JobKey, *jobData]
 
 	getBucketOnce    *singleflight.Group
@@ -122,6 +124,7 @@ func New(d dependencies, apiProvider apiProvider, config keboolasink.Config) (*B
 		credentialsEncryptor:    credentialsEncryptor,
 		getBucketOnce:           &singleflight.Group{},
 		createBucketOnce:        &singleflight.Group{},
+		process:                 d.Process(),
 	}
 
 	b.setupOnFileOpen()

@@ -5,13 +5,29 @@ import (
 	"strings"
 
 	"github.com/dimfeld/httptreemux/v5"
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	goa "goa.design/goa/v3/pkg"
 	"goa.design/goa/v3/security"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
+
+// causeCredential is the credential of the request in the form Connection reads it: a programmatic token is a bearer,
+// a Storage token goes as is.
+func causeCredential(tokenStr string) string {
+	if !keboola.IsProgrammaticToken(tokenStr) {
+		return tokenStr
+	}
+
+	if scheme, rest, ok := strings.Cut(tokenStr, " "); ok && strings.EqualFold(scheme, "Bearer") {
+		tokenStr = strings.TrimSpace(rest)
+	}
+
+	return "Bearer " + tokenStr
+}
 
 // requiresStorageTokenExchange reports whether the goa endpoint mutates a
 // Storage token for a Keboola table sink (tokenForSink/deleteToken), directly
@@ -68,6 +84,7 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 	if err == nil {
 		ctx = context.WithValue(ctx, dependencies.ProjectRequestScopeCtxKey, prjReqScp)
 		ctx = context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, prjReqScp.KeboolaProjectAPI())
+		ctx = bridge.ContextWithCauseCredential(ctx, causeCredential(tokenStr))
 	} else {
 		return nil, err
 	}
