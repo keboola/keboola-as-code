@@ -215,7 +215,7 @@ func (s *service) GetSource(ctx context.Context, d dependencies.SourceRequestSco
 	if err != nil {
 		return nil, err
 	}
-	if err := s.hideSinkAddresses(ctx, d.StorageAPIToken(), d.SourceKey(), res); err != nil {
+	if err := s.hideSinkAddresses(ctx, d.StorageAPIToken(), d.BranchKey(), res); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -330,10 +330,9 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 }
 
 // lockAndListAllSinks acquires the same distlock that sink create/update uses (see sink.go) and
-// returns every sink belonging to the source, from both the active and the deleted prefix. The
-// returned unlock function (non-nil iff the lock was acquired) MUST be deferred by the caller so
-// it releases the lock when the surrounding operation ends. The two prefixes never share a
-// SinkKey, so a plain concatenation is sufficient (no dedup).
+// returns every sink belonging to the source, the deleted ones too. The returned unlock function
+// (non-nil iff the lock was acquired) MUST be deferred by the caller so it releases the lock when
+// the surrounding operation ends.
 func (s *service) lockAndListAllSinks(ctx context.Context, sourceKey key.SourceKey) (unlock func(), sinks []definition.Sink, err error) {
 	lock := s.locks.NewMutex(sinksLockName(sourceKey))
 	if err = lock.Lock(ctx); err != nil {
@@ -345,18 +344,8 @@ func (s *service) lockAndListAllSinks(ctx context.Context, sourceKey key.SourceK
 		}
 	}
 
-	active, err := s.definition.Sink().List(sourceKey).Do(ctx).All()
-	if err != nil {
-		return unlock, nil, err
-	}
-	deleted, err := s.definition.Sink().ListDeleted(sourceKey).Do(ctx).All()
-	if err != nil {
-		return unlock, nil, err
-	}
-
-	sinks = append(sinks, active...)
-	sinks = append(sinks, deleted...)
-	return unlock, sinks, nil
+	sinks, err = s.ownedSinks(ctx, sourceKey)
+	return unlock, sinks, err
 }
 
 // purgeSourceDefinitions hard-deletes the source and all its sinks from etcd (after a preceding

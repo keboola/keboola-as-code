@@ -27,13 +27,20 @@ const (
 	methodUpdateSourceSettings  = "UpdateSourceSettings"
 	methodRotateSourceSecret    = "RotateSourceSecret"
 	methodRollbackSourceVersion = "RollbackSourceVersion"
-)
 
-// featureProtectedDefaultBranch is the project feature of a protected default branch.
-const featureProtectedDefaultBranch = "protected-default-branch"
+	// featureProtectedDefaultBranch is the project feature of a protected default branch.
+	featureProtectedDefaultBranch = "protected-default-branch"
+)
 
 // authorizedCtxKey marks a request whose right Connection has already granted, so it is not asked again.
 type authorizedCtxKey struct{}
+
+// credentialRefusedError is the answer for a credential which Connection does not accept.
+type credentialRefusedError struct{}
+
+func (credentialRefusedError) Error() string     { return "the token is not accepted" }
+func (credentialRefusedError) ErrorName() string { return "unauthorized" }
+func (credentialRefusedError) StatusCode() int   { return http.StatusUnauthorized }
 
 // opensToCustomRoles lists the endpoints of sources which touch no sink. It is fail-closed: every endpoint which reads
 // or changes a sink, its statistics included, also through its source, and every unknown one is refused. TestSource,
@@ -115,24 +122,20 @@ func isCustomRolesOnly(token keboola.Token) bool {
 
 // hideSinkAddresses removes the address of every source which has a sink, a deleted one too, from an answer to a person
 // with custom roles only: the address holds the secret which lets records into those sinks, which this person may not
-// manage. parent is the key all the sources are under.
+// manage. branch is the branch of the sources.
 func (s *service) hideSinkAddresses(
-	ctx context.Context, token keboola.Token, parent any, sources ...*api.Source,
+	ctx context.Context, token keboola.Token, branch key.BranchKey, sources ...*api.Source,
 ) error {
-	if !isCustomRolesOnly(token) || len(sources) == 0 {
+	if !isCustomRolesOnly(token) {
 		return nil
 	}
 
-	all, err := s.ownedSinks(ctx, parent)
-	if err != nil {
-		return err
-	}
-	fed := make(map[key.SourceID]bool, len(all))
-	for _, sink := range all {
-		fed[sink.SourceID] = true
-	}
 	for _, source := range sources {
-		if fed[source.SourceID] {
+		fed, err := s.hasSinks(ctx, key.SourceKey{BranchKey: branch, SourceID: source.SourceID})
+		if err != nil {
+			return err
+		}
+		if fed {
 			source.HTTP, source.Otlp = nil, nil
 		}
 	}
@@ -149,11 +152,11 @@ func (s *service) refuseCustomRolesWithSinks(
 		return nil
 	}
 
-	sinks, err := s.ownedSinks(ctx, source)
+	fed, err := s.hasSinks(ctx, source)
 	if err != nil {
 		return err
 	}
-	if len(sinks) > 0 {
+	if fed {
 		return svcerrors.NewForbiddenError(errors.Errorf(
 			"custom roles allow to manage sources only, %s of a source with sinks needs a role in the project", change,
 		))
@@ -161,21 +164,30 @@ func (s *service) refuseCustomRolesWithSinks(
 	return nil
 }
 
-// ownedSinks lists the sinks under a key, the deleted ones too: an undelete brings them back under the same address.
+// hasSinks reports a source which has a sink. A deleted one counts: an undelete brings it back under the same address.
+func (s *service) hasSinks(ctx context.Context, source key.SourceKey) (bool, error) {
+	count := s.definition.Sink().CountWithDeleted(source).Do(ctx)
+	if err := count.Err(); err != nil {
+		return false, err
+	}
+	return count.Result() > 0, nil
+}
+
+// ownedSinks lists the sinks of a source, the deleted ones too.
 // Every page of both lists is read at one revision: a sink which is deleted or undeleted meanwhile is in one of them.
-func (s *service) ownedSinks(ctx context.Context, parent any) ([]definition.Sink, error) {
+func (s *service) ownedSinks(ctx context.Context, source key.SourceKey) ([]definition.Sink, error) {
 	// An iterator takes the revision of each next page from the page before, so the revision is taken up front.
-	count := s.definition.Sink().List(parent).CountAll().Do(ctx)
+	count := s.definition.Sink().List(source).CountAll().Do(ctx)
 	if err := count.Err(); err != nil {
 		return nil, err
 	}
 	revision := iterator.WithRev(count.Header().Revision)
 
-	live, err := s.definition.Sink().List(parent, revision).Do(ctx).All()
+	live, err := s.definition.Sink().List(source, revision).Do(ctx).All()
 	if err != nil {
 		return nil, err
 	}
-	deleted, err := s.definition.Sink().ListDeleted(parent, revision).Do(ctx).All()
+	deleted, err := s.definition.Sink().ListDeleted(source, revision).Do(ctx).All()
 	if err != nil {
 		return nil, err
 	}
@@ -225,13 +237,6 @@ func (s *service) authorizeWrite(ctx context.Context, d dependencies.ProjectRequ
 	}
 	return authorize(ctx, d, d.StorageAPIToken(), s.adminError)
 }
-
-// credentialRefusedError is the answer for a credential which Connection does not accept.
-type credentialRefusedError struct{}
-
-func (credentialRefusedError) Error() string     { return "the token is not accepted" }
-func (credentialRefusedError) ErrorName() string { return "unauthorized" }
-func (credentialRefusedError) StatusCode() int   { return http.StatusUnauthorized }
 
 // authorize asks for stream:source:manage by the authorization stage of the project. byRule is the refusal of the rule
 // of the service, which is what canWrite says.

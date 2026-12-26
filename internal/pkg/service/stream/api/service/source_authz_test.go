@@ -24,6 +24,27 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
+// errTaskStart is what a request past the guards ends with: its scope cannot start a task.
+var errTaskStart = errors.New("a task would start")
+
+// startStub is a sourceScope which stops an operation where it starts its task.
+type startStub struct{ sourceScope }
+
+func (startStub) ProjectID() keboola.ProjectID { panic(errTaskStart) }
+
+// callUntilTask runs an operation and returns its error, errTaskStart when it got as far as its task.
+func callUntilTask(call func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r != errTaskStart { //nolint:errorlint // the very value the stub panics with
+				panic(r)
+			}
+			err = errTaskStart
+		}
+	}()
+	return call()
+}
+
 // sourceScope gives TestSource what it reads of a request.
 type sourceScope struct {
 	dependencies.SourceRequestScope
@@ -149,24 +170,20 @@ func TestCreateSource_CustomRolesReplaceNoSourceWithSinks(t *testing.T) {
 	require.NoError(t, apiScp.DefinitionRepository().Source().SoftDelete(fedKey, now, by).Do(t.Context()).Err())
 
 	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
-	person := sourceScope{token: customRoleToken(), key: fedKey}
-	create := func(id key.SourceID) (err error) {
-		// Past the guard a task starts, which this scope cannot do.
-		defer func() {
-			if recover() != nil {
-				err = nil
-			}
-		}()
-		_, err = svc.CreateSource(ctx, person, &api.CreateSourcePayload{
-			SourceID: &id, Name: "again", Type: definition.SourceTypeHTTP,
+	person := startStub{sourceScope{token: customRoleToken(), key: fedKey}}
+	create := func(id key.SourceID) error {
+		return callUntilTask(func() error {
+			_, err := svc.CreateSource(ctx, person, &api.CreateSourcePayload{
+				SourceID: &id, Name: "again", Type: definition.SourceTypeHTTP,
+			})
+			return err
 		})
-		return err
 	}
 
 	err := create(fedKey.SourceID)
 	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
 	require.ErrorContains(t, err, "a replacement of a source with sinks")
-	require.NoError(t, create("a-new-one"))
+	require.ErrorIs(t, create("a-new-one"), errTaskStart)
 }
 
 // Another type gets a new secret, so a person with custom roles may not switch the type of a source which has a sink.
@@ -175,16 +192,12 @@ func TestUpdateSource_CustomRolesKeepTheTypeOfASourceWithSinks(t *testing.T) {
 
 	svc, key, _ := sourceWithSink(t)
 	ctx := context.WithValue(t.Context(), authorizedCtxKey{}, true)
-	person := sourceScope{token: customRoleToken(), key: key}
-	update := func(payload *api.UpdateSourcePayload) (err error) {
-		// Past the guard a task starts, which this scope cannot do.
-		defer func() {
-			if recover() != nil {
-				err = nil
-			}
-		}()
-		_, err = svc.UpdateSource(ctx, person, payload)
-		return err
+	person := startStub{sourceScope{token: customRoleToken(), key: key}}
+	update := func(payload *api.UpdateSourcePayload) error {
+		return callUntilTask(func() error {
+			_, err := svc.UpdateSource(ctx, person, payload)
+			return err
+		})
 	}
 
 	otlp, http := definition.SourceTypeOTLP, definition.SourceTypeHTTP
@@ -193,8 +206,8 @@ func TestUpdateSource_CustomRolesKeepTheTypeOfASourceWithSinks(t *testing.T) {
 	require.ErrorContains(t, err, "a change of the type of a source with sinks")
 
 	name := "renamed"
-	require.NoError(t, update(&api.UpdateSourcePayload{Type: &http, Name: &name}), "the same type")
-	require.NoError(t, update(&api.UpdateSourcePayload{Name: &name}), "no type")
+	require.ErrorIs(t, update(&api.UpdateSourcePayload{Type: &http, Name: &name}), errTaskStart, "the same type")
+	require.ErrorIs(t, update(&api.UpdateSourcePayload{Name: &name}), errTaskStart, "no type")
 }
 
 // sourceWithSink is a service over a repository which holds one HTTP source with one sink.
