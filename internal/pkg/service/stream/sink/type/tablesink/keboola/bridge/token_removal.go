@@ -163,8 +163,24 @@ func (b *Bridge) removeRecorded(ctx context.Context, api *keboola.AuthorizedAPI,
 		attribute.String("cause.userID", removal.RemovedBy.UserID),
 	)
 
+	serviceCtx, checkCtx := ctx, ctx
+	if b.removesByService() {
+		var cancel context.CancelFunc
+		serviceCtx, cancel = attempts.context(ctx)
+		defer cancel()
+		switch {
+		case attempts.routeMissing:
+			// The caller removes the token, the limit of the service does not apply.
+		case serviceCtx.Err() == nil:
+			checkCtx = serviceCtx
+		default:
+			b.logger.Info(ctx, name+" is left to the repeating, the time for the first attempts is up")
+			return
+		}
+	}
+
 	// A processor runs also after some commits which failed, for example on a lost lock, and is not told so.
-	inUse, err := b.tokenInUse(ctx, removal.Record)
+	inUse, err := b.tokenInUse(checkCtx, removal.Record)
 	if err != nil {
 		b.logger.Warn(ctx, errors.Errorf(`cannot delete %s: %w`, name, err).Error())
 		return
@@ -175,20 +191,13 @@ func (b *Bridge) removeRecorded(ctx context.Context, api *keboola.AuthorizedAPI,
 		return
 	}
 
-	serviceCtx := ctx
-	if b.removesByService() {
-		var cancel context.CancelFunc
-		serviceCtx, cancel = attempts.context(ctx)
-		defer cancel()
-		if serviceCtx.Err() != nil && !attempts.routeMissing {
-			b.logger.Info(ctx, name+" is left to the repeating, the time for the first attempts is up")
-			return
-		}
-	}
-
 	b.logger.Info(ctx, "deleting "+name)
-	routeMissing, err := b.removeTokenWith(ctx, serviceCtx, api, removal.Record)
-	attempts.routeMissing = attempts.routeMissing || routeMissing
+	if attempts.routeMissing && api != nil {
+		// The service is not asked again, its time may be up.
+		err = b.deleteTokenAsCaller(ctx, api, removal.Record.ID())
+	} else {
+		attempts.routeMissing, err = b.removeTokenWith(ctx, serviceCtx, api, removal.Record)
+	}
 	if err != nil {
 		b.logger.Warn(ctx, errors.Errorf(`cannot delete %s: %w`, name, err).Error())
 		if repeatRarely(err) {
@@ -201,9 +210,9 @@ func (b *Bridge) removeRecorded(ctx context.Context, api *keboola.AuthorizedAPI,
 	b.logger.Info(ctx, "deleted "+name)
 }
 
-// tokenInUse is true if the token is the one saved for its sink.
+// tokenInUse is true if the token is the one saved for its sink. It ends with ctx, unlike a write of a record.
 func (b *Bridge) tokenInUse(ctx context.Context, token keboolasink.Token) (bool, error) {
-	ctx, cancel := b.recordContext(ctx)
+	ctx, cancel := context.WithTimeout(ctx, b.config.TokenRemovalRecordTimeout)
 	defer cancel()
 
 	var active *keboolasink.Token

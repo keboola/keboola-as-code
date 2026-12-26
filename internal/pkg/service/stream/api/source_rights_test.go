@@ -25,6 +25,7 @@ import (
 	streamDeps "github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
 	bridgeTest "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge/test"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/level/local/volume/assignment"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/test"
 )
 
@@ -76,6 +77,10 @@ func newDeleteTest(t *testing.T, followUpByService bool) *deleteTest {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
 	test.RegisterWriterVolumes(t, ctx, apiScp.StorageRepository().Volume(), session, 1)
+	// The repository mirrors the volumes, a file can be opened only once it sees them
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.NotEmpty(c, apiScp.StorageRepository().Volume().AssignVolumes(assignment.NewConfig(), mock.Clock().Now()).Volumes)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	branchKey := key.BranchKey{ProjectID: keboola.ProjectID(123), BranchID: 456}
 	sourceKey := key.SourceKey{BranchKey: branchKey, SourceID: "my-source"}

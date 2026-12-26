@@ -66,6 +66,7 @@ func TestBridge_CreateJob(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { require.NoError(t, session.Close()) }()
 		test.RegisterWriterVolumes(t, ctx, volumeRepo, session, 1)
+		waitForVolumes(t, volumeRepo, clk.Now())
 	}
 
 	// Create sink

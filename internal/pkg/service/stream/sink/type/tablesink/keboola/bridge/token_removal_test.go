@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -122,6 +123,7 @@ func newRemovalTest(t *testing.T, switchOn bool, remover bridge.TokenRemover, mo
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
 	test.RegisterWriterVolumes(t, ctx, d.StorageRepository().Volume(), session, 1)
+	waitForVolumes(t, d.StorageRepository().Volume(), clk.Now())
 
 	defRepo := d.DefinitionRepository()
 	branch := test.NewBranch(branchKey)
@@ -598,19 +600,142 @@ func TestBridge_FirstRemovalsOfAnOperationShareOneLimit(t *testing.T) {
 
 	remover := &fakeRemover{err: assert.AnError}
 	v := newRemovalTest(t, true, remover, func(cfg *config.Config) {
-		cfg.Sink.Table.Keboola.TokenRemovalFirstAttemptsTimeout = 100 * time.Millisecond
+		cfg.Sink.Table.Keboola.TokenRemovalFirstAttemptsTimeout = 2 * time.Second
 	})
 	second := test.NewKeboolaTableSink(key.SinkKey{SourceKey: v.sinkKey.SourceKey, SinkID: "my-sink-2"})
 	require.NoError(t, v.d.DefinitionRepository().Sink().Create(&second, v.clk.Now(), test.ByUser(), "Create sink").Do(v.apiCtx).Err())
-	// The service does not get an answer until its time is up
-	remover.during = func(ctx context.Context) { <-ctx.Done() }
+	// The service does not get an answer until its time is up. The other sink is not even checked then,
+	// a check would fail on the value which cannot be read.
+	remover.during = func(ctx context.Context) {
+		v.breakActiveTokens(t, second.SinkKey)
+		<-ctx.Done()
+	}
 
 	require.NoError(t, v.d.DefinitionRepository().Source().Disable(v.sinkKey.SourceKey, v.clk.Now(), test.ByUser(), "test").Do(v.apiCtx).Err())
 
 	assert.Len(t, remover.calls(), 1)
-	_, waiting := v.records(t)
-	assert.Len(t, waiting, 2)
+	assert.Len(t, v.waiting(t), 2)
 	assert.Contains(t, v.mocked.DebugLogger().AllMessages(), "is left to the repeating")
+}
+
+// addSink creates one more sink of the source.
+func (v *removalTest) addSink(t *testing.T) definition.Sink {
+	t.Helper()
+	sink := test.NewKeboolaTableSink(key.SinkKey{SourceKey: v.sinkKey.SourceKey, SinkID: "my-sink-2"})
+	require.NoError(t, v.d.DefinitionRepository().Sink().Create(&sink, v.clk.Now(), test.ByUser(), "Create sink").Do(v.apiCtx).Err())
+	return sink
+}
+
+// breakActiveTokens makes the read of the token in use fail for the first sink and the given one.
+func (v *removalTest) breakActiveTokens(t *testing.T, other key.SinkKey) {
+	t.Helper()
+	tokenSchema := schema.New(v.d.EtcdSerde())
+	for _, sinkKey := range []key.SinkKey{v.sinkKey, other} {
+		_, err := v.client.Put(v.ctx, tokenSchema.Token().ForSink(sinkKey).Key(), "not-a-token")
+		require.NoError(t, err)
+	}
+}
+
+// waiting returns the IDs of the tokens which wait for the removal, also when the tokens in use cannot be read.
+func (v *removalTest) waiting(t *testing.T) (ids []string) {
+	t.Helper()
+	removals, err := schema.New(v.d.EtcdSerde()).TokenRemoval().GetAll(v.client).Do(v.ctx).All()
+	require.NoError(t, err)
+	for _, removal := range removals {
+		ids = append(ids, removal.Record.ID())
+	}
+	return ids
+}
+
+func TestBridge_TokenOfAnUnknownUseIsNotRemoved(t *testing.T) {
+	t.Parallel()
+
+	remover := &fakeRemover{}
+	v := newRemovalTest(t, true, remover)
+	second := v.addSink(t)
+	remover.during = func(context.Context) { v.breakActiveTokens(t, second.SinkKey) }
+
+	require.NoError(t, v.d.DefinitionRepository().Source().Disable(v.sinkKey.SourceKey, v.clk.Now(), test.ByUser(), "test").Do(v.apiCtx).Err())
+
+	assert.Len(t, remover.calls(), 1)
+	assert.Equal(t, 0, v.deletedByCaller())
+	assert.Len(t, v.waiting(t), 1)
+	assert.Contains(t, v.mocked.DebugLogger().AllMessages(), "cannot delete token")
+}
+
+func TestBridge_WithoutTheRouteTheCallerTokenIsUsedAlsoAfterTheLimit(t *testing.T) {
+	t.Parallel()
+
+	const limit = 2 * time.Second
+	remover := &fakeRemover{err: bridge.ErrTokenRemovalRouteMissing}
+	v := newRemovalTest(t, true, remover, func(cfg *config.Config) {
+		cfg.Sink.Table.Keboola.TokenRemovalFirstAttemptsTimeout = limit
+	})
+	v.addSink(t)
+	v.transport.RegisterResponder(http.MethodDelete, deleteTokenEndpoint, func(*http.Request) (*http.Response, error) {
+		time.Sleep(limit + 100*time.Millisecond)
+		return httpmock.NewStringResponse(http.StatusNoContent, ""), nil
+	})
+	v.transport.ZeroCallCounters()
+
+	require.NoError(t, v.d.DefinitionRepository().Source().Disable(v.sinkKey.SourceKey, v.clk.Now(), test.ByUser(), "test").Do(v.apiCtx).Err())
+
+	assert.Len(t, remover.calls(), 1, "the service is asked once")
+	assert.Equal(t, 2, v.deletedByCaller())
+	assert.Empty(t, v.waiting(t))
+}
+
+func TestBridge_CheckOfTheTokenInUseEndsWithTheOperation(t *testing.T) {
+	t.Parallel()
+
+	v := newRemovalTest(t, true, &fakeRemover{err: bridge.ErrTokenRemovalRouteMissing})
+	v.addSink(t)
+	ctx, cancel := context.WithCancel(v.apiCtx)
+	defer cancel()
+	v.transport.RegisterResponder(http.MethodDelete, deleteTokenEndpoint, func(*http.Request) (*http.Response, error) {
+		cancel()
+		return httpmock.NewStringResponse(http.StatusNoContent, ""), nil
+	})
+
+	require.NoError(t, v.d.DefinitionRepository().Source().Disable(v.sinkKey.SourceKey, v.clk.Now(), test.ByUser(), "test").Do(ctx).Err())
+
+	logs := v.mocked.DebugLogger().AllMessages()
+	assert.Equal(t, 1, strings.Count(logs, `"message":"deleting token`), "no removal starts for the other sink")
+	assert.NotEmpty(t, v.waiting(t))
+}
+
+func TestBridge_RefusedRollbackByTheServiceIsRepeatedRarely(t *testing.T) {
+	t.Parallel()
+
+	v := newRemovalTest(t, true, &fakeRemover{err: bridge.ErrTokenRemovalRefused})
+	v.rollback.Invoke(v.ctx)
+
+	removals, err := schema.New(v.d.EtcdSerde()).TokenRemoval().GetAll(v.client).Do(v.ctx).All()
+	require.NoError(t, err)
+	require.Len(t, removals, 1)
+	assert.NotNil(t, removals[0].RetryAfter)
+}
+
+func TestBridge_RetryPassCountsOnlyFailuresInARow(t *testing.T) {
+	t.Parallel()
+
+	remover := &fakeRemover{}
+	v := newRemovalTest(t, true, nil)
+	v.keepMany(t, 10)
+	count := 0
+	remover.during = func(context.Context) {
+		count++
+		if count%keboolasink.NewConfig().TokenRemovalRetryMaxFailures == 0 {
+			remover.answer(nil)
+		} else {
+			remover.answer(assert.AnError)
+		}
+	}
+	v.d.KeboolaSinkBridge().UseTokenRemover(remover)
+
+	require.NoError(t, v.d.KeboolaSinkBridge().RetryTokenRemovals(v.ctx))
+
+	assert.Len(t, remover.calls(), 10)
 }
 
 func TestBridge_WithAServiceAccountTokenTheServiceRemoves(t *testing.T) {

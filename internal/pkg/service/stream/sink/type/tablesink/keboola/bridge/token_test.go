@@ -105,6 +105,7 @@ func TestBridge_EncryptDecryptTokens(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { require.NoError(t, session.Close()) }()
 		test.RegisterWriterVolumes(t, ctx, volumeRepo, session, 1)
+		waitForVolumes(t, volumeRepo, clk.Now())
 	}
 
 	// Create parent branch, source, sink, file, slice
