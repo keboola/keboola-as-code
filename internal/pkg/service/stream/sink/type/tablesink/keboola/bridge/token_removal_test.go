@@ -3,6 +3,9 @@ package bridge_test
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +19,8 @@ import (
 	"go.etcd.io/etcd/client/v3/concurrency"
 
 	deps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/op"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/rollback"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/utctime"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
@@ -39,9 +44,15 @@ type fakeRemover struct {
 	lock     sync.Mutex
 	err      error
 	requests []bridge.TokenRemovalRequest
+	// during runs while a request is served.
+	during func(ctx context.Context)
 }
 
-func (f *fakeRemover) RemoveToken(_ context.Context, request bridge.TokenRemovalRequest) error {
+func (f *fakeRemover) RemoveToken(ctx context.Context, request bridge.TokenRemovalRequest) error {
+	if f.during != nil {
+		f.during(ctx)
+	}
+
 	f.lock.Lock()
 	defer f.lock.Unlock()
 	f.requests = append(f.requests, request)
@@ -415,4 +426,208 @@ func TestBridge_TokenWithoutASecretIsNotSentToTheService(t *testing.T) {
 	_, waiting := v.records(t)
 	assert.Equal(t, []string{"999"}, waiting)
 	assert.Contains(t, v.mocked.DebugLogger().AllMessages(), "has to be deleted by hand")
+}
+
+// keep stores a record of a token which no sink uses.
+func (v *removalTest) keep(t *testing.T, record keboolasink.Token) {
+	t.Helper()
+	record.SinkKey = v.sinkKey
+	removal := keboolasink.TokenRemoval{Record: record, RemovedBy: test.ByUser()}
+	require.NoError(t, schema.New(v.d.EtcdSerde()).TokenRemoval().ForToken(v.sinkKey, record.ID()).Put(v.client, removal).Do(v.ctx).Err())
+}
+
+func (v *removalTest) keepMany(t *testing.T, count int) {
+	t.Helper()
+	for i := range count {
+		v.keep(t, keboolasink.Token{Token: &keboola.Token{ID: strconv.Itoa(2000 + i), Token: "secret"}})
+	}
+}
+
+func TestBridge_FailedCommitDeletesNoToken(t *testing.T) {
+	t.Parallel()
+
+	remover := &fakeRemover{}
+	v := newRemovalTest(t, true, remover)
+
+	// The commit fails as when the lock of an operation is lost: it is held here, but not in etcd
+	lock := v.d.DistributedLockProvider().NewMutex("test.lost")
+	require.NoError(t, lock.Lock(v.ctx))
+	_, err := v.client.Delete(v.ctx, lock.Key())
+	require.NoError(t, err)
+	lostLock := func(ctx context.Context, _ time.Time, _ definition.By, _, _ *definition.Sink) error {
+		op.AtomicOpCtxFrom(ctx).AddFrom(op.Atomic(v.client, &op.NoResult{}).RequireLock(lock).Write(func(context.Context) op.Op {
+			return etcdop.NewKey("test/lost").Put(v.client, "value")
+		}))
+		return nil
+	}
+	v.d.Plugins().Collection().OnSinkDeactivation(lostLock)
+	v.d.Plugins().Collection().OnSinkModification(lostLock)
+
+	require.Error(t, v.d.DefinitionRepository().Sink().Disable(v.sinkKey, v.clk.Now(), test.ByUser(), "test").Do(v.apiCtx).Err())
+	rename := func(sink definition.Sink) (definition.Sink, error) {
+		sink.Name = "Renamed"
+		return sink, nil
+	}
+	require.Error(t, v.d.DefinitionRepository().Sink().Update(v.sinkKey, v.clk.Now(), test.ByUser(), "Rename", rename).Do(v.apiCtx).Err())
+
+	assert.Empty(t, remover.calls())
+	assert.Equal(t, 0, v.deletedByCaller())
+	active, waiting := v.records(t)
+	assert.Equal(t, []string{"1001"}, active)
+	assert.Empty(t, waiting)
+}
+
+func TestBridge_RollbackStoresTheRecordBeforeTheRequest(t *testing.T) {
+	t.Parallel()
+
+	var waitingDuringRequest []string
+	remover := &fakeRemover{}
+	v := newRemovalTest(t, true, remover)
+	remover.during = func(context.Context) {
+		_, waitingDuringRequest = v.records(t)
+	}
+	v.rollback.Invoke(v.ctx)
+
+	assert.Equal(t, []string{"1001"}, waitingDuringRequest)
+	_, waiting := v.records(t)
+	assert.Empty(t, waiting)
+}
+
+func TestBridge_ReplacedTokenKeepsTheRecordWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
+
+	v := newRemovalTest(t, false, nil)
+	ctx, cancel := context.WithCancel(v.apiCtx)
+	defer cancel()
+	v.transport.RegisterResponder(http.MethodDelete, deleteTokenEndpoint, func(*http.Request) (*http.Response, error) {
+		cancel()
+		return httpmock.NewJsonResponse(http.StatusForbidden, &keboola.StorageError{Message: "no", ErrCode: "accessDenied"})
+	})
+
+	v.apiCtx = ctx
+	v.updateSink(t)
+
+	_, waiting := v.records(t)
+	assert.Equal(t, []string{"1001"}, waiting)
+}
+
+func TestBridge_RefusalIsStoredWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
+
+	remover := &fakeRemover{err: bridge.ErrTokenRemovalRefused}
+	v := newRemovalTest(t, true, remover)
+	ctx, cancel := context.WithCancel(v.apiCtx)
+	defer cancel()
+	remover.during = func(context.Context) { cancel() }
+
+	v.apiCtx = ctx
+	v.updateSink(t)
+
+	removals, err := schema.New(v.d.EtcdSerde()).TokenRemoval().GetAll(v.client).Do(v.ctx).All()
+	require.NoError(t, err)
+	require.Len(t, removals, 1)
+	assert.NotNil(t, removals[0].RetryAfter)
+}
+
+func TestBridge_RetryPassEndsWhenRemovalsKeepFailing(t *testing.T) {
+	t.Parallel()
+
+	remover := &fakeRemover{err: assert.AnError}
+	v := newRemovalTest(t, true, nil)
+	v.keepMany(t, 10)
+	v.d.KeboolaSinkBridge().UseTokenRemover(remover)
+
+	require.NoError(t, v.d.KeboolaSinkBridge().RetryTokenRemovals(v.ctx))
+	assert.Len(t, remover.calls(), keboolasink.NewConfig().TokenRemovalRetryMaxFailures)
+
+	// Another node, or the same one too soon
+	require.NoError(t, v.d.KeboolaSinkBridge().RetryTokenRemovals(v.ctx))
+	assert.Len(t, remover.calls(), keboolasink.NewConfig().TokenRemovalRetryMaxFailures)
+}
+
+func TestBridge_RetryPassGoesOnAfterRefusals(t *testing.T) {
+	t.Parallel()
+
+	remover := &fakeRemover{err: bridge.ErrTokenRemovalRefused}
+	v := newRemovalTest(t, true, nil)
+	v.keepMany(t, 10)
+	v.d.KeboolaSinkBridge().UseTokenRemover(remover)
+
+	require.NoError(t, v.d.KeboolaSinkBridge().RetryTokenRemovals(v.ctx))
+	assert.Len(t, remover.calls(), 10)
+}
+
+func TestBridge_RetryPassSkipsARecordWhichCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	remover := &fakeRemover{}
+	v := newRemovalTest(t, true, nil)
+	v.keepMany(t, 1)
+	broken := schema.New(v.d.EtcdSerde()).TokenRemoval().ForToken(v.sinkKey, "1").Key()
+	_, err := v.client.Put(v.ctx, broken, "not-a-record")
+	require.NoError(t, err)
+	v.d.KeboolaSinkBridge().UseTokenRemover(remover)
+
+	require.NoError(t, v.d.KeboolaSinkBridge().RetryTokenRemovals(v.ctx))
+
+	assert.Len(t, remover.calls(), 1)
+	logs := v.mocked.DebugLogger().AllMessages()
+	assert.Contains(t, logs, "cannot read the removal record")
+	assert.NotContains(t, logs, "not-a-record")
+}
+
+func TestBridge_RetryPassPostponesASecretWhichCannotBeDecrypted(t *testing.T) {
+	t.Parallel()
+
+	remover := &fakeRemover{}
+	v := newRemovalTest(t, true, nil)
+	v.keep(t, keboolasink.Token{TokenID: "999", EncryptedToken: "junk"})
+	v.d.KeboolaSinkBridge().UseTokenRemover(remover)
+
+	require.NoError(t, v.d.KeboolaSinkBridge().RetryTokenRemovals(v.ctx))
+
+	assert.Empty(t, remover.calls())
+	removals, err := schema.New(v.d.EtcdSerde()).TokenRemoval().GetAll(v.client).Do(v.ctx).All()
+	require.NoError(t, err)
+	require.Len(t, removals, 1)
+	assert.NotNil(t, removals[0].RetryAfter)
+}
+
+func TestBridge_FirstRemovalsOfAnOperationShareOneLimit(t *testing.T) {
+	t.Parallel()
+
+	remover := &fakeRemover{err: assert.AnError}
+	v := newRemovalTest(t, true, remover, func(cfg *config.Config) {
+		cfg.Sink.Table.Keboola.TokenRemovalFirstAttemptsTimeout = 100 * time.Millisecond
+	})
+	second := test.NewKeboolaTableSink(key.SinkKey{SourceKey: v.sinkKey.SourceKey, SinkID: "my-sink-2"})
+	require.NoError(t, v.d.DefinitionRepository().Sink().Create(&second, v.clk.Now(), test.ByUser(), "Create sink").Do(v.apiCtx).Err())
+	// The service does not get an answer until its time is up
+	remover.during = func(ctx context.Context) { <-ctx.Done() }
+
+	require.NoError(t, v.d.DefinitionRepository().Source().Disable(v.sinkKey.SourceKey, v.clk.Now(), test.ByUser(), "test").Do(v.apiCtx).Err())
+
+	assert.Len(t, remover.calls(), 1)
+	_, waiting := v.records(t)
+	assert.Len(t, waiting, 2)
+	assert.Contains(t, v.mocked.DebugLogger().AllMessages(), "is left to the repeating")
+}
+
+func TestBridge_WithAServiceAccountTokenTheServiceRemoves(t *testing.T) {
+	t.Parallel()
+
+	saTokenPath := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(saTokenPath, []byte("sa-jwt"), 0o600))
+
+	// No remover is set by the test, the dependencies set it. The mocked Storage API does not serve its requests.
+	v := newRemovalTest(t, true, nil, func(cfg *config.Config) {
+		cfg.API.KubernetesTokenPath = saTokenPath
+		cfg.Sink.Table.Keboola.TokenRemovalTimeout = 2 * time.Second
+	})
+	v.disableSink(t)
+
+	assert.Equal(t, 0, v.deletedByCaller())
+	assert.Contains(t, v.mocked.DebugLogger().AllMessages(), "/manage/internal/auth-bridge/holder-tokens/delete")
+	_, waiting := v.records(t)
+	assert.Equal(t, []string{"1001"}, waiting)
 }

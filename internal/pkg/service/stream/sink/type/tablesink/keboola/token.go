@@ -31,6 +31,11 @@ type TokenRemoval struct {
 	RetryAfter *utctime.UTCTime `json:"retryAfter,omitempty"`
 }
 
+// TokenRemovalPass is the last pass over the kept removals, any node may have done it.
+type TokenRemovalPass struct {
+	StartedAt utctime.UTCTime `json:"startedAt"`
+}
+
 func (token Token) ID() string {
 	if token.EncryptedToken != "" {
 		return token.TokenID

@@ -23,13 +23,24 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	streamDeps "github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
 	bridgeTest "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge/test"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/test"
 )
 
-// A token which cannot delete buckets must not delete the source, its sinks or their tokens either.
-func TestStreamEndpoint_CascadeWithoutTheRightChangesNothing(t *testing.T) {
-	t.Parallel()
+type deleteTest struct {
+	ctx       context.Context
+	apiScp    streamDeps.APIScope
+	mock      streamDeps.Mocked
+	transport *httpmock.MockTransport
+	sourceKey key.SourceKey
+	sinkKey   key.SinkKey
+	url       string
+}
+
+// newDeleteTest serves the API for a token which cannot delete buckets, with one source and its sink.
+func newDeleteTest(t *testing.T, followUpByService bool) *deleteTest {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	t.Cleanup(cancel)
@@ -46,7 +57,7 @@ func TestStreamEndpoint_CascadeWithoutTheRightChangesNothing(t *testing.T) {
 
 	apiScp, mock := streamDeps.NewMockedAPIScopeWithConfig(t, ctx, func(cfg *config.Config) {
 		cfg.API.KubernetesTokenPath = saTokenPath
-		cfg.Sink.Table.Keboola.FollowUpByService = true
+		cfg.Sink.Table.Keboola.FollowUpByService = followUpByService
 	}, commonDeps.WithMockedExchangerHTTPClient(&http.Client{Transport: resolverTransport}))
 
 	transport := mock.MockedHTTPTransport()
@@ -85,26 +96,78 @@ func TestStreamEndpoint_CascadeWithoutTheRightChangesNothing(t *testing.T) {
 	ts := httptest.NewServer(server.Handler)
 	t.Cleanup(ts.Close)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, ts.URL+"/v1/branches/456/sources/my-source?cascade=true", nil)
+	return &deleteTest{ctx: ctx, apiScp: apiScp, mock: mock, transport: transport, sourceKey: sourceKey, sinkKey: sinkKey, url: ts.URL}
+}
+
+// delete calls the API, the work is done by a task afterwards.
+func (v *deleteTest) delete(t *testing.T, path string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(v.ctx, http.MethodDelete, v.url+path, nil)
 	require.NoError(t, err)
 	req.Header.Set("Authorization", "Bearer kbc_pat_secret")
 	req.Header.Set(middleware.ProjectIDHeader, "123")
-	resp, err := ts.Client().Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, resp.Body.Close()) }()
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(body))
+}
+
+// A token which cannot delete buckets must not delete the source, its sinks or their tokens either.
+func TestStreamEndpoint_CascadeWithoutTheRightChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	v := newDeleteTest(t, true)
+	v.delete(t, "/v1/branches/456/sources/my-source?cascade=true")
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		assert.Contains(c, mock.DebugLogger().AllMessages(), "nothing has been deleted")
+		assert.Contains(c, v.mock.DebugLogger().AllMessages(), "nothing has been deleted")
 	}, 20*time.Second, 50*time.Millisecond)
 
-	require.NoError(t, repo.Source().Get(sourceKey).Do(ctx).Err())
-	require.NoError(t, repo.Sink().Get(sinkKey).Do(ctx).Err())
-	for endpoint, count := range transport.GetCallCountInfo() {
+	require.NoError(t, v.apiScp.DefinitionRepository().Source().Get(v.sourceKey).Do(v.ctx).Err())
+	require.NoError(t, v.apiScp.DefinitionRepository().Sink().Get(v.sinkKey).Do(v.ctx).Err())
+	for endpoint, count := range v.transport.GetCallCountInfo() {
 		if strings.HasPrefix(endpoint, http.MethodDelete+" ") {
 			assert.Zero(t, count, endpoint)
 		}
+	}
+}
+
+// With the switch off the rights are left to Storage API, as for any other request.
+func TestStreamEndpoint_CascadeIsNotCheckedWithTheSwitchOff(t *testing.T) {
+	t.Parallel()
+
+	v := newDeleteTest(t, false)
+	v.delete(t, "/v1/branches/456/sources/my-source?cascade=true")
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.Error(c, v.apiScp.DefinitionRepository().Source().Get(v.sourceKey).Do(v.ctx).Err())
+	}, 20*time.Second, 50*time.Millisecond)
+	assert.NotContains(t, v.mock.DebugLogger().AllMessages(), "nothing has been deleted")
+}
+
+type causeRecorder struct {
+	causes chan string
+}
+
+func (r *causeRecorder) RemoveToken(_ context.Context, request bridge.TokenRemovalRequest) error {
+	r.causes <- request.CauseCredential
+	return nil
+}
+
+func TestStreamEndpoint_RemovalNamesTheCredentialOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	v := newDeleteTest(t, true)
+	recorder := &causeRecorder{causes: make(chan string, 1)}
+	v.apiScp.KeboolaSinkBridge().UseTokenRemover(recorder)
+	v.delete(t, "/v1/branches/456/sources/my-source/sinks/my-sink")
+
+	select {
+	case cause := <-recorder.causes:
+		assert.Equal(t, "Bearer kbc_pat_secret", cause)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the token was not removed")
 	}
 }

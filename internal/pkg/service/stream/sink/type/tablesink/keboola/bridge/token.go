@@ -36,12 +36,14 @@ func (b *Bridge) deleteTokenOnSinkDeactivation() {
 func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey, by definition.By) *op.AtomicOp[op.NoResult] {
 	var removal keboolasink.TokenRemoval
 	var oldToken keboolasink.Token
+	var attempts *firstAttempts
 	return op.Atomic(b.client, &op.NoResult{}).
 		Read(func(ctx context.Context) op.Op {
 			return b.schema.Token().ForSink(sinkKey).GetOrErr(b.client).WithResultTo(&oldToken)
 		}).
 		Write(func(ctx context.Context) op.Op {
 			removal = keboolasink.TokenRemoval{Record: oldToken, RemovedBy: by}
+			attempts = b.firstAttemptsOf(ctx)
 			txn := op.Txn(b.client).Merge(b.schema.Token().ForSink(sinkKey).Delete(b.client))
 			keep := b.schema.TokenRemoval().ForToken(sinkKey, oldToken.ID()).Put(b.client, removal)
 
@@ -67,7 +69,7 @@ func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey, by
 			if r.Err() != nil || !b.removesByService() {
 				return
 			}
-			b.removeRecorded(ctx, api, removal, "token")
+			b.removeRecorded(ctx, api, removal, "token", attempts)
 		})
 }
 
@@ -158,11 +160,12 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 		oldRemoval = keboolasink.TokenRemoval{Record: *existingToken, RemovedBy: sink.Version.By}
 	}
 
+	attempts := b.firstAttemptsOf(ctx)
 	op.AtomicOpCtxFrom(ctx).AddFrom(op.Atomic(b.client, &newToken).
 		// Save token to database
 		Write(func(ctx context.Context) op.Op {
 			put := b.schema.Token().ForSink(sink.SinkKey).Put(b.client, newToken)
-			if existingToken == nil || !b.removesByService() {
+			if existingToken == nil {
 				return put
 			}
 
@@ -178,23 +181,7 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 			}
 
 			// Delete old token
-			if b.removesByService() {
-				b.removeRecorded(ctx, api, oldRemoval, "old token")
-				return
-			}
-
-			tokenID := existingToken.ID()
-			ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", tokenID))
-			b.logger.Info(ctx, "deleting old token")
-			if err := b.deleteTokenAsCaller(ctx, api, tokenID); err != nil {
-				// ErrorOp is not critical, log it only
-				err = errors.Errorf(`cannot delete old token: %w`, err)
-				b.logger.Warn(ctx, err.Error())
-				b.keepTokenRemoval(ctx, oldRemoval)
-				return
-			}
-
-			b.logger.Info(ctx, "deleted old token")
+			b.removeRecorded(ctx, api, oldRemoval, "old token", attempts)
 		}),
 	)
 

@@ -144,6 +144,12 @@ sink:
             tokenRemovalRefusedRetryInterval: 24h0m0s
             # Timeout of one request which removes a sink token with the identity of the service. Validation rules: required
             tokenRemovalTimeout: 30s
+            # Time one operation spends on the first removals of its sink tokens, the rest is left to the repeating. Validation rules: required
+            tokenRemovalFirstAttemptsTimeout: 30s
+            # Timeout of a write of a token removal record, independent of the time left to the operation. Validation rules: required
+            tokenRemovalRecordTimeout: 10s
+            # A pass of repeated removals ends after this many failures in a row which are not about one token. Validation rules: required,min=1
+            tokenRemovalRetryMaxFailures: 3
 storage:
     # Mounted volumes path, each volume is in "{type}/{label}" subdir. Validation rules: required
     volumesPath: ""
