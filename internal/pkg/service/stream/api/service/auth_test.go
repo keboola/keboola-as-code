@@ -150,3 +150,17 @@ func TestAPIKeyAuth_MethodKeyWiring(t *testing.T) {
 		assert.NotNil(t, outCtx.Value(dependencies.KeboolaProjectAPICtxKey))
 	})
 }
+
+func TestCauseCredential(t *testing.T) {
+	t.Parallel()
+
+	for token, expected := range map[string]string{
+		"123-456-secret":        "123-456-secret",
+		"kbc_at_secret":         "Bearer kbc_at_secret",
+		"kbc_pat_secret":        "Bearer kbc_pat_secret",
+		"Bearer kbc_pat_secret": "Bearer kbc_pat_secret",
+		"bearer kbc_at_secret":  "Bearer kbc_at_secret",
+	} {
+		assert.Equal(t, expected, causeCredential(token), token)
+	}
+}

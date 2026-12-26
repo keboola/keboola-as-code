@@ -136,6 +136,14 @@ sink:
             eventSendTimeout: 30s
             # Number of import jobs running in keboola for single sink
             jobLimit: 2
+            # Remove the token of a sink with the identity of the service and check the right to destination objects before a source deletion.
+            followUpByService: false
+            # How often a failed removal of a sink token is repeated. Validation rules: required
+            tokenRemovalRetryInterval: 5m0s
+            # How often a removal of a sink token which Connection refused is repeated. Validation rules: required
+            tokenRemovalRefusedRetryInterval: 24h0m0s
+            # Timeout of one request which removes a sink token with the identity of the service. Validation rules: required
+            tokenRemovalTimeout: 30s
 storage:
     # Mounted volumes path, each volume is in "{type}/{label}" subdir. Validation rules: required
     volumesPath: ""

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jonboulle/clockwork"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 
@@ -246,6 +247,15 @@ func newServiceScope(
 	d.keboolaBridge, err = keboolaSinkBridge.New(d, apiCtxProvider, cfg.Sink.Table.Keboola)
 	if err != nil {
 		return nil, err
+	}
+
+	// The API refuses to start with the switch on and no ServiceAccount token, other components need none.
+	if cfg.API.KubernetesTokenPath != "" {
+		d.keboolaBridge.UseTokenRemover(keboolaSinkBridge.NewHolderTokenRemover(
+			"https://"+cfg.StorageAPIHost,
+			management.NewKeboolaServiceAccountAuth(cfg.API.KubernetesTokenPath),
+			cfg.Sink.Table.Keboola.TokenRemovalTimeout,
+		))
 	}
 
 	d.storageStatisticsRepository = statsRepo.New(d)

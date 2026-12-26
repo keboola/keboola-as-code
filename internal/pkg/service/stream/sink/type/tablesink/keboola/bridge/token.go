@@ -27,34 +27,47 @@ func (b *Bridge) deleteTokenOnSinkDeactivation() {
 				return err
 			}
 
-			op.AtomicOpCtxFrom(ctx).AddFrom(b.deleteToken(api, sink.SinkKey))
+			op.AtomicOpCtxFrom(ctx).AddFrom(b.deleteToken(api, sink.SinkKey, by))
 		}
 		return nil
 	})
 }
 
-func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey) *op.AtomicOp[op.NoResult] {
+func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey, by definition.By) *op.AtomicOp[op.NoResult] {
+	var removal keboolasink.TokenRemoval
 	var oldToken keboolasink.Token
 	return op.Atomic(b.client, &op.NoResult{}).
 		Read(func(ctx context.Context) op.Op {
 			return b.schema.Token().ForSink(sinkKey).GetOrErr(b.client).WithResultTo(&oldToken)
 		}).
 		Write(func(ctx context.Context) op.Op {
+			removal = keboolasink.TokenRemoval{Record: oldToken, RemovedBy: by}
+			txn := op.Txn(b.client).Merge(b.schema.Token().ForSink(sinkKey).Delete(b.client))
+			keep := b.schema.TokenRemoval().ForToken(sinkKey, oldToken.ID()).Put(b.client, removal)
+
+			// The service removes the token once the sink is deactivated, the record is kept until then.
+			if b.removesByService() {
+				return txn.Merge(keep)
+			}
+
 			// Delete old token
-			tokenID := oldToken.ID()
-			ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", tokenID))
+			ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", oldToken.ID()))
 			b.logger.Info(ctx, "deleting token")
-			err := api.DeleteTokenRequest(tokenID).SendOrErr(ctx)
-			// ErrorOp is not critical, log it only
-			if err != nil {
-				err = errors.Errorf(`cannot delete token: %w`, err)
-				b.logger.Warn(ctx, err.Error())
+			if err := b.deleteTokenAsCaller(ctx, api, oldToken.ID()); err != nil {
+				// Not critical for the deactivation, the token still exists
+				b.logger.Warn(ctx, errors.Errorf(`cannot delete token: %w`, err).Error())
+				b.logger.Info(ctx, "token is not deleted, its record is kept")
+				return txn.Merge(keep)
 			}
 
 			b.logger.Info(ctx, "deleted token")
-
-			// Delete token from database
-			return b.schema.Token().ForSink(sinkKey).Delete(b.client)
+			return txn
+		}).
+		AddProcessor(func(ctx context.Context, r *op.Result[op.NoResult]) {
+			if r.Err() != nil || !b.removesByService() {
+				return
+			}
+			b.removeRecorded(ctx, api, removal, "token")
 		})
 }
 
@@ -131,30 +144,31 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 	// Register rollback
 	rollback.FromContext(ctx).Add(func(ctx context.Context) error {
 		b.logger.Info(ctx, "rollback: deleting token")
-		return api.DeleteTokenRequest(result.ID).SendOrErr(ctx)
+		return b.rollbackToken(ctx, api, sink, *result, metadata)
 	})
 
 	// Update atomic operation
-	newToken = keboolasink.Token{
-		SinkKey: sink.SinkKey,
-		TokenID: result.ID,
+	newToken, err = b.storedToken(ctx, sink.SinkKey, *result, metadata)
+	if err != nil {
+		return keboola.Token{}, err
 	}
 
-	if b.tokenEncryptor != nil {
-		// Encrypt token
-		ciphertext, err := b.tokenEncryptor.Encrypt(ctx, *result, metadata)
-		if err != nil {
-			return keboola.Token{}, err
-		}
-		newToken.EncryptedToken = string(ciphertext)
-	} else {
-		newToken.Token = result
+	var oldRemoval keboolasink.TokenRemoval
+	if existingToken != nil {
+		oldRemoval = keboolasink.TokenRemoval{Record: *existingToken, RemovedBy: sink.Version.By}
 	}
 
 	op.AtomicOpCtxFrom(ctx).AddFrom(op.Atomic(b.client, &newToken).
 		// Save token to database
 		Write(func(ctx context.Context) op.Op {
-			return b.schema.Token().ForSink(sink.SinkKey).Put(b.client, newToken)
+			put := b.schema.Token().ForSink(sink.SinkKey).Put(b.client, newToken)
+			if existingToken == nil || !b.removesByService() {
+				return put
+			}
+
+			// The record of the old token is overwritten, so its removal is kept in the same transaction.
+			keep := b.schema.TokenRemoval().ForToken(sink.SinkKey, existingToken.ID()).Put(b.client, oldRemoval)
+			return op.Txn(b.client).Merge(put, keep)
 		}).
 		// Delete old token after the new token is saved
 		AddProcessor(func(ctx context.Context, r *op.Result[keboolasink.Token]) {
@@ -164,13 +178,19 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 			}
 
 			// Delete old token
+			if b.removesByService() {
+				b.removeRecorded(ctx, api, oldRemoval, "old token")
+				return
+			}
+
 			tokenID := existingToken.ID()
 			ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", tokenID))
 			b.logger.Info(ctx, "deleting old token")
-			if err := api.DeleteTokenRequest(tokenID).SendOrErr(ctx); err != nil {
+			if err := b.deleteTokenAsCaller(ctx, api, tokenID); err != nil {
 				// ErrorOp is not critical, log it only
 				err = errors.Errorf(`cannot delete old token: %w`, err)
 				b.logger.Warn(ctx, err.Error())
+				b.keepTokenRemoval(ctx, oldRemoval)
 				return
 			}
 
