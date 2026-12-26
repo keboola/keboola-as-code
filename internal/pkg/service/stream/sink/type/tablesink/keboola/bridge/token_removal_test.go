@@ -3,6 +3,7 @@ package bridge_test
 import (
 	"context"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -52,6 +53,8 @@ type removalTest struct {
 	lock sync.Mutex
 	// deletedWith are the tokens which authorized the requests to delete a token.
 	deletedWith []string
+	// deletedIDs are the IDs of the tokens named by these requests.
+	deletedIDs []string
 }
 
 // newRemovalTest creates a Keboola table sink with its token.
@@ -113,6 +116,7 @@ func (v *removalTest) onDelete(responder httpmock.Responder) {
 	v.transport.RegisterResponder(http.MethodDelete, deleteTokenEndpoint, func(req *http.Request) (*http.Response, error) {
 		v.lock.Lock()
 		v.deletedWith = append(v.deletedWith, req.Header.Get("X-StorageAPI-Token"))
+		v.deletedIDs = append(v.deletedIDs, path.Base(req.URL.Path))
 		v.lock.Unlock()
 		return responder(req)
 	})
@@ -130,6 +134,47 @@ func (v *removalTest) deletions() []string {
 	v.lock.Lock()
 	defer v.lock.Unlock()
 	return append([]string(nil), v.deletedWith...)
+}
+
+func (v *removalTest) requestedIDs() []string {
+	v.lock.Lock()
+	defer v.lock.Unlock()
+	return append([]string(nil), v.deletedIDs...)
+}
+
+// failCommits makes the commit of every later sink operation fail, as when the lock of an operation is lost.
+func (v *removalTest) failCommits(t *testing.T) {
+	t.Helper()
+
+	// The lock is held here, but not in etcd
+	lock := v.d.DistributedLockProvider().NewMutex("test.lost")
+	require.NoError(t, lock.Lock(v.ctx))
+	_, err := v.client.Delete(v.ctx, lock.Key())
+	require.NoError(t, err)
+	lostLock := func(ctx context.Context, _ time.Time, _ definition.By, _, _ *definition.Sink) error {
+		op.AtomicOpCtxFrom(ctx).AddFrom(op.Atomic(v.client, &op.NoResult{}).RequireLock(lock).Write(func(context.Context) op.Op {
+			return etcdop.NewKey("test/lost").Put(v.client, "value")
+		}))
+		return nil
+	}
+	v.d.Plugins().Collection().OnSinkDeactivation(lostLock)
+	v.d.Plugins().Collection().OnSinkModification(lostLock)
+}
+
+// failedUpdate creates the token 1002 in an update which is not committed, and returns the rollback of the update.
+func (v *removalTest) failedUpdate(t *testing.T) *rollback.Container {
+	t.Helper()
+
+	v.failCommits(t)
+	rb := rollback.New(v.d.Logger())
+	rename := func(sink definition.Sink) (definition.Sink, error) {
+		sink.Name = "Renamed"
+		return sink, nil
+	}
+	ctx := rollback.ContextWith(v.ctx, rb)
+	ctx = context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, v.mocked.KeboolaProjectAPI())
+	require.Error(t, v.d.DefinitionRepository().Sink().Update(v.sinkKey, v.clk.Now(), test.ByUser(), "Rename", rename).Do(ctx).Err())
+	return rb
 }
 
 func (v *removalTest) disableSink(t *testing.T) {
@@ -212,6 +257,9 @@ func TestBridge_AnswersToTheTokenDeletion(t *testing.T) {
 	}{
 		{name: "not accepted secret", status: http.StatusUnauthorized, code: "storage.tokenInvalid", gone: true},
 		{name: "not found", status: http.StatusNotFound, code: "storage.tokens.notFound", gone: true},
+		{name: "401 which is not of the Storage API", status: http.StatusUnauthorized},
+		{name: "404 which is not of the Storage API", status: http.StatusNotFound},
+		{name: "master token", status: http.StatusNotFound, code: "storage.tokens.cannotDeleteMaster"},
 		{name: "forbidden", status: http.StatusForbidden, code: "accessDenied"},
 		{name: "disabled token", status: http.StatusBadRequest, code: "storage.tokenDisabled"},
 		{name: "server error", status: http.StatusInternalServerError, code: "application.error"},
@@ -289,16 +337,19 @@ func TestBridge_RollbackDeletesTheNewToken(t *testing.T) {
 	t.Parallel()
 
 	v := newRemovalTest(t)
+	rb := v.failedUpdate(t)
 	var waitingDuringRequest []string
 	v.onDelete(func(*http.Request) (*http.Response, error) {
 		waitingDuringRequest = v.waiting(t)
 		return httpmock.NewStringResponse(http.StatusNoContent, ""), nil
 	})
 
-	v.rollback.Invoke(v.ctx)
+	rb.Invoke(v.ctx)
 
+	assert.Equal(t, []string{"1002"}, v.requestedIDs())
 	assert.Equal(t, []string{sinkTokenSecret}, v.deletions())
-	assert.Equal(t, []string{"1001"}, waitingDuringRequest, "the record is stored before the request")
+	assert.Equal(t, []string{"1002"}, waitingDuringRequest, "the record is stored before the request")
+	assert.Equal(t, []string{"1001"}, v.active(t))
 	assert.Empty(t, v.waiting(t))
 }
 
@@ -306,10 +357,37 @@ func TestBridge_FailedRollbackKeepsTheRecord(t *testing.T) {
 	t.Parallel()
 
 	v := newRemovalTest(t)
+	rb := v.failedUpdate(t)
 	v.answerDelete(http.StatusForbidden, "accessDenied")
+
+	rb.Invoke(v.ctx)
+
+	assert.Equal(t, []string{"1002"}, v.waiting(t))
+}
+
+// The answer of an applied commit may be lost, then the operation fails and its rollback runs.
+func TestBridge_RollbackKeepsATokenInUse(t *testing.T) {
+	t.Parallel()
+
+	v := newRemovalTest(t)
 
 	v.rollback.Invoke(v.ctx)
 
+	assert.Empty(t, v.deletions())
+	assert.Equal(t, []string{"1001"}, v.active(t))
+	assert.Empty(t, v.waiting(t))
+}
+
+func TestBridge_RollbackOfATokenOfAnUnknownUseKeepsTheRecord(t *testing.T) {
+	t.Parallel()
+
+	v := newRemovalTest(t)
+	_, err := v.client.Put(v.ctx, schema.New(v.d.EtcdSerde()).Token().ForSink(v.sinkKey).Key(), "not-a-token")
+	require.NoError(t, err)
+
+	v.rollback.Invoke(v.ctx)
+
+	assert.Empty(t, v.deletions())
 	assert.Equal(t, []string{"1001"}, v.waiting(t))
 }
 
@@ -385,19 +463,7 @@ func TestBridge_FailedCommitDeletesNoToken(t *testing.T) {
 
 	v := newRemovalTest(t)
 
-	// The commit fails as when the lock of an operation is lost: it is held here, but not in etcd
-	lock := v.d.DistributedLockProvider().NewMutex("test.lost")
-	require.NoError(t, lock.Lock(v.ctx))
-	_, err := v.client.Delete(v.ctx, lock.Key())
-	require.NoError(t, err)
-	lostLock := func(ctx context.Context, _ time.Time, _ definition.By, _, _ *definition.Sink) error {
-		op.AtomicOpCtxFrom(ctx).AddFrom(op.Atomic(v.client, &op.NoResult{}).RequireLock(lock).Write(func(context.Context) op.Op {
-			return etcdop.NewKey("test/lost").Put(v.client, "value")
-		}))
-		return nil
-	}
-	v.d.Plugins().Collection().OnSinkDeactivation(lostLock)
-	v.d.Plugins().Collection().OnSinkModification(lostLock)
+	v.failCommits(t)
 
 	require.Error(t, v.d.DefinitionRepository().Sink().Disable(v.sinkKey, v.clk.Now(), test.ByUser(), "test").Do(v.apiCtx).Err())
 	rename := func(sink definition.Sink) (definition.Sink, error) {

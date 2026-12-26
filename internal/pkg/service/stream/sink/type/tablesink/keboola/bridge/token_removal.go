@@ -18,6 +18,13 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
+// The Storage API answers with these codes for a token which does not exist.
+// The status alone is not enough, also a proxy or a gateway answers 401 and 404.
+const (
+	errCodeTokenInvalid  = "storage.tokenInvalid"
+	errCodeTokenNotFound = "storage.tokens.notFound"
+)
+
 // deleteTokenByItself deletes the token with its own secret, so it does not depend on the rights of any caller.
 // A nil error means that the token does not exist any more.
 func (b *Bridge) deleteTokenByItself(ctx context.Context, tokenID, secret string) error {
@@ -33,13 +40,24 @@ func (b *Bridge) deleteTokenByItself(ctx context.Context, tokenID, secret string
 		AndHeader("X-StorageAPI-Token", secret).
 		SendOrErr(ctx)
 
-	// A secret which is not accepted belongs to no token.
 	var storageErr *keboola.StorageError
-	if errors.As(err, &storageErr) && (storageErr.StatusCode() == http.StatusUnauthorized || storageErr.StatusCode() == http.StatusNotFound) {
+	if errors.As(err, &storageErr) && isTokenGone(storageErr) {
 		return nil
 	}
 
 	return err
+}
+
+func isTokenGone(err *keboola.StorageError) bool {
+	switch err.StatusCode() {
+	case http.StatusUnauthorized:
+		// A secret which is not accepted belongs to no token.
+		return err.ErrCode == errCodeTokenInvalid
+	case http.StatusNotFound:
+		return err.ErrCode == errCodeTokenNotFound
+	default:
+		return false
+	}
 }
 
 // removeRecorded deletes a token whose record is kept, and drops the record once the token is gone.
@@ -47,7 +65,7 @@ func (b *Bridge) removeRecorded(ctx context.Context, record keboolasink.Token, n
 	ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", record.ID()))
 
 	// A processor runs also after some commits which failed, for example on a lost lock, and is not told so.
-	inUse, err := b.tokenInUse(ctx, record)
+	inUse, err := b.tokenInUse(ctx, record.SinkKey, record.ID())
 	if err != nil {
 		b.logger.Warn(ctx, errors.Errorf(`cannot delete %s: %w`, name, err).Error())
 		return
@@ -73,16 +91,16 @@ func (b *Bridge) removeRecorded(ctx context.Context, record keboolasink.Token, n
 }
 
 // tokenInUse is true if the token is the one saved for its sink.
-func (b *Bridge) tokenInUse(ctx context.Context, token keboolasink.Token) (bool, error) {
+func (b *Bridge) tokenInUse(ctx context.Context, sinkKey key.SinkKey, tokenID string) (bool, error) {
 	var active *keboolasink.Token
-	if err := b.schema.Token().ForSink(token.SinkKey).GetOrNil(b.client).WithResultTo(&active).Do(ctx).Err(); err != nil {
+	if err := b.schema.Token().ForSink(sinkKey).GetOrNil(b.client).WithResultTo(&active).Do(ctx).Err(); err != nil {
 		return false, err
 	}
 
-	return active != nil && active.ID() == token.ID(), nil
+	return active != nil && active.ID() == tokenID, nil
 }
 
-// rollbackToken deletes a token which was created by a failed operation.
+// rollbackToken deletes a token which was created by a failed operation, unless its sink uses it.
 // The record is stored before the request, which may use all the time of the rollback.
 func (b *Bridge) rollbackToken(ctx context.Context, sinkKey key.SinkKey, token keboola.Token, metadata cloudencrypt.Metadata) error {
 	recordCtx, cancel := b.recordContext(ctx)
@@ -92,6 +110,21 @@ func (b *Bridge) rollbackToken(ctx context.Context, sinkKey key.SinkKey, token k
 	record, storeErr := b.storedToken(recordCtx, sinkKey, token, metadata)
 	if storeErr == nil {
 		b.keepTokenRemoval(ctx, record)
+	}
+
+	// The commit of the operation may be applied although it reports an error, for example if the answer is lost.
+	readCtx, cancelRead := b.recordContext(ctx)
+	defer cancelRead()
+	inUse, err := b.tokenInUse(readCtx, sinkKey, token.ID)
+	if err != nil {
+		return errors.Errorf(`cannot delete token "%s": %w`, token.ID, err)
+	}
+	if inUse {
+		b.logger.Infof(ctx, `token "%s" is used by the sink, it is not deleted`, token.ID)
+		if storeErr == nil {
+			b.dropTokenRemoval(ctx, record)
+		}
+		return nil
 	}
 
 	if err := b.deleteTokenByItself(ctx, token.ID, token.Token); err != nil {
