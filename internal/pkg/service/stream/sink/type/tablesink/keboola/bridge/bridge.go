@@ -58,7 +58,6 @@ type Bridge struct {
 	locks                   *distlock.Provider
 	tokenEncryptor          *cloudencrypt.GenericEncryptor[keboola.Token]
 	credentialsEncryptor    *cloudencrypt.GenericEncryptor[keboola.FileUploadCredentials]
-	tokenRemover            TokenRemover
 	process                 *servicectx.Process
 	jobs                    *etcdop.MirrorMap[bridgeModel.Job, bridgeModel.JobKey, *jobData]
 

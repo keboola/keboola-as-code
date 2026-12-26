@@ -22,54 +22,29 @@ import (
 func (b *Bridge) deleteTokenOnSinkDeactivation() {
 	b.plugins.Collection().OnSinkDeactivation(func(ctx context.Context, now time.Time, by definition.By, original, sink *definition.Sink) error {
 		if b.isKeboolaTableSink(sink) {
-			api, err := b.apiProvider.APIFromContext(ctx)
-			if err != nil {
-				return err
-			}
-
-			op.AtomicOpCtxFrom(ctx).AddFrom(b.deleteToken(api, sink.SinkKey, by))
+			op.AtomicOpCtxFrom(ctx).AddFrom(b.deleteToken(sink.SinkKey))
 		}
 		return nil
 	})
 }
 
-func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey, by definition.By) *op.AtomicOp[op.NoResult] {
-	var removal keboolasink.TokenRemoval
+func (b *Bridge) deleteToken(sinkKey key.SinkKey) *op.AtomicOp[op.NoResult] {
 	var oldToken keboolasink.Token
-	var attempts *firstAttempts
 	return op.Atomic(b.client, &op.NoResult{}).
 		Read(func(ctx context.Context) op.Op {
 			return b.schema.Token().ForSink(sinkKey).GetOrErr(b.client).WithResultTo(&oldToken)
 		}).
+		// The record is kept until the token is gone.
 		Write(func(ctx context.Context) op.Op {
-			removal = keboolasink.TokenRemoval{Record: oldToken, RemovedBy: by}
-			attempts = b.firstAttemptsOf(ctx)
-			txn := op.Txn(b.client).Merge(b.schema.Token().ForSink(sinkKey).Delete(b.client))
-			keep := b.schema.TokenRemoval().ForToken(sinkKey, oldToken.ID()).Put(b.client, removal)
-
-			// The service removes the token once the sink is deactivated, the record is kept until then.
-			if b.removesByService() {
-				return txn.Merge(keep)
-			}
-
-			// Delete old token
-			ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", oldToken.ID()))
-			b.logger.Info(ctx, "deleting token")
-			if err := b.deleteTokenAsCaller(ctx, api, oldToken.ID()); err != nil {
-				// Not critical for the deactivation, the token still exists
-				b.logger.Warn(ctx, errors.Errorf(`cannot delete token: %w`, err).Error())
-				b.logger.Info(ctx, "token is not deleted, its record is kept")
-				return txn.Merge(keep)
-			}
-
-			b.logger.Info(ctx, "deleted token")
-			return txn
+			return op.Txn(b.client).Merge(
+				b.schema.Token().ForSink(sinkKey).Delete(b.client),
+				b.schema.TokenRemoval().ForToken(sinkKey, oldToken.ID()).Put(b.client, oldToken),
+			)
 		}).
 		AddProcessor(func(ctx context.Context, r *op.Result[op.NoResult]) {
-			if r.Err() != nil || !b.removesByService() {
-				return
+			if r.Err() == nil {
+				b.removeRecorded(ctx, oldToken, "token")
 			}
-			b.removeRecorded(ctx, api, removal, "token", attempts)
 		})
 }
 
@@ -146,7 +121,7 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 	// Register rollback
 	rollback.FromContext(ctx).Add(func(ctx context.Context) error {
 		b.logger.Info(ctx, "rollback: deleting token")
-		return b.rollbackToken(ctx, api, sink, *result, metadata)
+		return b.rollbackToken(ctx, sink.SinkKey, *result, metadata)
 	})
 
 	// Update atomic operation
@@ -155,12 +130,6 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 		return keboola.Token{}, err
 	}
 
-	var oldRemoval keboolasink.TokenRemoval
-	if existingToken != nil {
-		oldRemoval = keboolasink.TokenRemoval{Record: *existingToken, RemovedBy: sink.Version.By}
-	}
-
-	attempts := b.firstAttemptsOf(ctx)
 	op.AtomicOpCtxFrom(ctx).AddFrom(op.Atomic(b.client, &newToken).
 		// Save token to database
 		Write(func(ctx context.Context) op.Op {
@@ -170,7 +139,7 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 			}
 
 			// The record of the old token is overwritten, so its removal is kept in the same transaction.
-			keep := b.schema.TokenRemoval().ForToken(sink.SinkKey, existingToken.ID()).Put(b.client, oldRemoval)
+			keep := b.schema.TokenRemoval().ForToken(sink.SinkKey, existingToken.ID()).Put(b.client, *existingToken)
 			return op.Txn(b.client).Merge(put, keep)
 		}).
 		// Delete old token after the new token is saved
@@ -181,7 +150,7 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 			}
 
 			// Delete old token
-			b.removeRecorded(ctx, api, oldRemoval, "old token", attempts)
+			b.removeRecorded(ctx, *existingToken, "old token")
 		}),
 	)
 

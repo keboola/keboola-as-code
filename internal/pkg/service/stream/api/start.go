@@ -28,9 +28,8 @@ const (
 )
 
 func Start(ctx context.Context, d dependencies.APIScope, cfg config.Config) error {
-	if cfg.Sink.Table.Keboola.FollowUpByService && cfg.API.KubernetesTokenPath == "" {
-		return errors.New(`"sink.table.keboola.followUpByService" requires "api.kubernetesTokenPath"`)
-	}
+	// Sink tokens whose deletion failed are deleted again in the background.
+	d.KeboolaSinkBridge().StartTokenRemovalRetry()
 
 	// Start HTTP server
 	return NewServer(ctx, d, cfg).Start(ctx)

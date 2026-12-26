@@ -30,16 +30,12 @@ func (v Token) ForSink(k key.SinkKey) etcdop.KeyT[keboolasink.Token] {
 
 // TokenRemoval is an etcd prefix that stores the tokens which have to be removed.
 type TokenRemoval struct {
-	etcdop.PrefixT[keboolasink.TokenRemoval]
+	etcdop.PrefixT[keboolasink.Token]
 	serde *serde.Serde
 }
 
 func forTokenRemoval(s *serde.Serde) TokenRemoval {
-	return TokenRemoval{PrefixT: etcdop.NewTypedPrefix[keboolasink.TokenRemoval]("storage/keboola/secret/token-removal", s), serde: s}
-}
-
-func forTokenRemovalPass(s *serde.Serde) etcdop.KeyT[keboolasink.TokenRemovalPass] {
-	return etcdop.NewTypedKey[keboolasink.TokenRemovalPass]("storage/keboola/token-removal-pass", s)
+	return TokenRemoval{PrefixT: etcdop.NewTypedPrefix[keboolasink.Token]("storage/keboola/secret/token-removal", s), serde: s}
 }
 
 // GetAllRaw returns the stored values, so that one which cannot be read does not hide the others.
@@ -47,12 +43,12 @@ func (v TokenRemoval) GetAllRaw(client etcd.KV) iterator.Definition {
 	return etcdop.NewPrefix(v.Prefix()).GetAll(client)
 }
 
-func (v TokenRemoval) Decode(ctx context.Context, kv *op.KeyValue) (removal keboolasink.TokenRemoval, err error) {
-	err = v.serde.Decode(ctx, kv, &removal)
-	return removal, err
+func (v TokenRemoval) Decode(ctx context.Context, kv *op.KeyValue) (token keboolasink.Token, err error) {
+	err = v.serde.Decode(ctx, kv, &token)
+	return token, err
 }
 
 // ForToken has the token ID in the key, a sink with the same key may leave more tokens behind.
-func (v TokenRemoval) ForToken(k key.SinkKey, tokenID string) etcdop.KeyT[keboolasink.TokenRemoval] {
+func (v TokenRemoval) ForToken(k key.SinkKey, tokenID string) etcdop.KeyT[keboolasink.Token] {
 	return v.Key(k.String() + "/" + tokenID)
 }

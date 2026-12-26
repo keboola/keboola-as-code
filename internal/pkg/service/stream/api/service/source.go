@@ -183,7 +183,6 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 	}
 
 	cascade := payload.Cascade
-	token := d.StorageAPIToken()
 
 	// Delete source in a task
 	t, err := s.startTask(ctx, taskConfig{
@@ -207,11 +206,6 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 				if unlock != nil {
 					defer unlock()
 				}
-			}
-
-			// The destination objects are independent of the source, so the right to them is checked before any change.
-			if err == nil && cascade && s.followUpByService {
-				err = checkCascadeRights(token, ownedSinks)
 			}
 
 			if err == nil {

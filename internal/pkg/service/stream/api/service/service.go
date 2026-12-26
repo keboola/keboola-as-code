@@ -34,8 +34,6 @@ type service struct {
 	definition *definitionRepo.Repository
 	mapper     *mapper.Mapper
 	adminError error
-	// followUpByService refuses a source deletion with destination objects the request cannot delete.
-	followUpByService bool
 }
 
 func New(d dependencies.APIScope, cfg config.Config) api.Service {
@@ -48,8 +46,6 @@ func New(d dependencies.APIScope, cfg config.Config) api.Service {
 		definition: d.DefinitionRepository(),
 		mapper:     mapper.New(d, cfg),
 		adminError: errors.New("only admin token can do write operations on streams"),
-
-		followUpByService: cfg.Sink.Table.Keboola.FollowUpByService,
 	}
 }
 
