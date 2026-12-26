@@ -23,6 +23,8 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
+type roundTripper func(req *http.Request) (*http.Response, error)
+
 func TestAuthzSubject_ClientIP(t *testing.T) {
 	t.Parallel()
 
@@ -175,8 +177,6 @@ func TestNewAuthzCheck_ConnectionURL(t *testing.T) {
 		assert.Equal(t, want, asked.Load(), host)
 	}
 }
-
-type roundTripper func(req *http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)

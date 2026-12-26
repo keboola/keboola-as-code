@@ -30,6 +30,14 @@ var errTaskStart = errors.New("a task would start")
 // startStub is a sourceScope which stops an operation where it starts its task.
 type startStub struct{ sourceScope }
 
+// sourceScope gives TestSource what it reads of a request.
+type sourceScope struct {
+	dependencies.SourceRequestScope
+	token keboola.Token
+	key   key.SourceKey
+	req   *http.Request
+}
+
 func (startStub) ProjectID() keboola.ProjectID { panic(errTaskStart) }
 
 // callUntilTask runs an operation and returns its error, errTaskStart when it got as far as its task.
@@ -43,14 +51,6 @@ func callUntilTask(call func() error) (err error) {
 		}
 	}()
 	return call()
-}
-
-// sourceScope gives TestSource what it reads of a request.
-type sourceScope struct {
-	dependencies.SourceRequestScope
-	token keboola.Token
-	key   key.SourceKey
-	req   *http.Request
 }
 
 func (s sourceScope) StorageAPIToken() keboola.Token { return s.token }
@@ -224,7 +224,9 @@ func sourceWithSink(t *testing.T) (*service, key.SourceKey, dependencies.APIScop
 	require.NoError(t, apiScp.DefinitionRepository().Branch().Create(&branch, now, by).Do(t.Context()).Err())
 	source := test.NewHTTPSource(sinkKey.SourceKey)
 	require.NoError(t, apiScp.DefinitionRepository().Source().Create(&source, now, by, "create").Do(t.Context()).Err())
+	// A sink of the test type opens no file, which would need a disk volume. The test of its source reads its table.
 	sink := dummy.NewSink(sinkKey)
+	sink.Table = test.NewKeboolaTableSink(sinkKey).Table
 	require.NoError(t, apiScp.DefinitionRepository().Sink().Create(&sink, now, by, "create").Do(t.Context()).Err())
 
 	return svc, sinkKey.SourceKey, apiScp
@@ -307,10 +309,6 @@ func TestCustomRolesGuards_AMasterTokenIsNotLimited(t *testing.T) {
 	one, err := svc.GetSource(t.Context(), d, &api.GetSourcePayload{})
 	require.NoError(t, err)
 	assert.NotNil(t, one.HTTP)
-	// The test of a source with a sink which has no table fails later, not at the guard.
-	func() {
-		defer func() { _ = recover() }()
-		_, err = svc.TestSource(t.Context(), d, nil, io.NopCloser(strings.NewReader("")))
-		assert.False(t, errors.As(err, &svcerrors.ForbiddenError{}), "%v", err)
-	}()
+	_, err = svc.TestSource(t.Context(), d, nil, io.NopCloser(strings.NewReader("")))
+	require.NoError(t, err)
 }

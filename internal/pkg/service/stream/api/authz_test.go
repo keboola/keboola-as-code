@@ -25,6 +25,11 @@ import (
 
 type authzAnswer string
 
+type countingTransport struct {
+	calls *atomic.Int32
+	next  http.RoundTripper
+}
+
 func (a authzAnswer) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Only the configured Connection answers, over HTTPS as its host names no scheme.
 	if address := req.URL.Scheme + "://" + req.URL.Host; address != "https://connection.keboola.local" {
@@ -160,11 +165,6 @@ func TestStreamServer_AnAllowedChangeAsksOnce(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, resp.StatusCode, "%s: %s", detail.ID, body)
 		assert.Equal(t, int32(1), asked.Load(), detail.ID)
 	}
-}
-
-type countingTransport struct {
-	calls *atomic.Int32
-	next  http.RoundTripper
 }
 
 func (c countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {

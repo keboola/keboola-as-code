@@ -31,6 +31,21 @@ type taskScope struct {
 	key     key.SourceKey
 }
 
+// sourceOperation is one of the operations which must not reach a sink for a person with custom roles only.
+type sourceOperation struct {
+	name string
+	// deleted means the operation runs over a deleted source.
+	deleted bool
+	call    func(context.Context, *service, taskScope) (*api.Task, error)
+}
+
+// onceClock runs a hook the first time the time is read.
+type onceClock struct {
+	clockwork.Clock
+	hook func()
+	once *sync.Once
+}
+
 func (s taskScope) StorageAPIToken() keboola.Token { return s.token }
 func (s taskScope) SourceKey() key.SourceKey       { return s.key }
 func (s taskScope) BranchKey() key.BranchKey       { return s.key.BranchKey }
@@ -40,14 +55,6 @@ func (s taskScope) RequestUser() definition.By     { return definition.ByFromTok
 
 func (s taskScope) KeboolaProjectAPI() *keboola.AuthorizedAPI { return s.project.KeboolaProjectAPI() }
 func (s taskScope) Clock() clockwork.Clock                    { return s.project.Clock() }
-
-// sourceOperation is one of the operations which must not reach a sink for a person with custom roles only.
-type sourceOperation struct {
-	name string
-	// deleted means the operation runs over a deleted source.
-	deleted bool
-	call    func(context.Context, *service, taskScope) (*api.Task, error)
-}
 
 func sourceOperations() []sourceOperation {
 	otlp := definition.SourceTypeOTLP
@@ -112,13 +119,6 @@ func TestSourceOperations_CustomRolesWriteASourceWithoutSinks(t *testing.T) {
 			}
 		})
 	}
-}
-
-// onceClock runs a hook the first time the time is read.
-type onceClock struct {
-	clockwork.Clock
-	hook func()
-	once *sync.Once
 }
 
 func (c onceClock) Now() time.Time {

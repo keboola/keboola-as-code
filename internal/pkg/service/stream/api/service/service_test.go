@@ -29,6 +29,11 @@ type tokenOnlyScope struct {
 	authzCheck *kbauthz.Client
 }
 
+type writeHandler struct {
+	name string
+	call func(ctx context.Context, svc *service, d tokenOnlyScope) error
+}
+
 func (s tokenOnlyScope) StorageAPIToken() keboola.Token {
 	return s.token
 }
@@ -46,11 +51,6 @@ func (s tokenOnlyScope) AuthzCheck() *kbauthz.Client {
 
 func (s tokenOnlyScope) Logger() log.Logger {
 	return log.NewNopLogger()
-}
-
-type writeHandler struct {
-	name string
-	call func(ctx context.Context, svc *service, d tokenOnlyScope) error
 }
 
 func writeHandlers() []writeHandler {
