@@ -105,8 +105,8 @@ func TestHolderTokenRemover_Answers(t *testing.T) {
 				require.ErrorIs(t, err, bridge.ErrTokenRemovalRefused)
 			default:
 				require.Error(t, err)
-				assert.NotErrorIs(t, err, bridge.ErrTokenRemovalRouteMissing)
-				assert.NotErrorIs(t, err, bridge.ErrTokenRemovalRefused)
+				require.NotErrorIs(t, err, bridge.ErrTokenRemovalRouteMissing)
+				require.NotErrorIs(t, err, bridge.ErrTokenRemovalRefused)
 				assert.NotContains(t, err.Error(), "secret")
 			}
 		})

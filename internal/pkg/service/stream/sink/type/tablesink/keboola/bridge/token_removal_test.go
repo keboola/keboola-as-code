@@ -499,10 +499,10 @@ func TestBridge_ReplacedTokenKeepsTheRecordWhenTheContextEnds(t *testing.T) {
 	t.Parallel()
 
 	v := newRemovalTest(t, false, nil)
-	ctx, cancel := context.WithCancel(v.apiCtx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(v.apiCtx)
+	defer cancel(nil)
 	v.transport.RegisterResponder(http.MethodDelete, deleteTokenEndpoint, func(*http.Request) (*http.Response, error) {
-		cancel()
+		cancel(nil)
 		return httpmock.NewJsonResponse(http.StatusForbidden, &keboola.StorageError{Message: "no", ErrCode: "accessDenied"})
 	})
 
@@ -518,9 +518,9 @@ func TestBridge_RefusalIsStoredWhenTheContextEnds(t *testing.T) {
 
 	remover := &fakeRemover{err: bridge.ErrTokenRemovalRefused}
 	v := newRemovalTest(t, true, remover)
-	ctx, cancel := context.WithCancel(v.apiCtx)
-	defer cancel()
-	remover.during = func(context.Context) { cancel() }
+	ctx, cancel := context.WithCancelCause(v.apiCtx)
+	defer cancel(nil)
+	remover.during = func(context.Context) { cancel(nil) }
 
 	v.apiCtx = ctx
 	v.updateSink(t)
@@ -690,10 +690,10 @@ func TestBridge_CheckOfTheTokenInUseEndsWithTheOperation(t *testing.T) {
 
 	v := newRemovalTest(t, true, &fakeRemover{err: bridge.ErrTokenRemovalRouteMissing})
 	v.addSink(t)
-	ctx, cancel := context.WithCancel(v.apiCtx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(v.apiCtx)
+	defer cancel(nil)
 	v.transport.RegisterResponder(http.MethodDelete, deleteTokenEndpoint, func(*http.Request) (*http.Response, error) {
-		cancel()
+		cancel(nil)
 		return httpmock.NewStringResponse(http.StatusNoContent, ""), nil
 	})
 

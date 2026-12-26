@@ -14,8 +14,8 @@ import (
 
 const (
 	holderTokenDeletePath = "/manage/internal/auth-bridge/holder-tokens/delete"
-	holderTokenRefused    = "manage.authBridge.holderTokenRefused"
-	holderTokenNotProven  = "manage.authBridge.holderTokenNotProven"
+	holderTokenRefused    = "manage.authBridge.holderTokenRefused"   //nolint:gosec // G101: an error code
+	holderTokenNotProven  = "manage.authBridge.holderTokenNotProven" //nolint:gosec // G101: an error code
 	// Enough for the answer of the route, which is a status or a code.
 	holderTokenAnswerLimit = 64 * 1024
 )

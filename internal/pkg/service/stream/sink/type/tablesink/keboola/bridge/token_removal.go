@@ -21,6 +21,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
+//nolint:gosec // G101: the name of a lock, not a credential
 const tokenRemovalLock = "keboola.bridge.tokenRemoval"
 
 // ErrTokenRemovalRouteMissing says that Connection does not offer the removal of a token to a service.
@@ -100,7 +101,7 @@ func (v *firstAttempts) context(ctx context.Context) (context.Context, context.C
 	if v.deadline.IsZero() {
 		v.deadline = time.Now().Add(v.limit)
 	}
-	return context.WithDeadline(ctx, v.deadline)
+	return context.WithDeadlineCause(ctx, v.deadline, errors.New("time for the first removals is up"))
 }
 
 // removeToken removes the token as the service. Without the route it is removed with the caller's token, if there is one.
@@ -112,26 +113,14 @@ func (b *Bridge) removeToken(ctx context.Context, api *keboola.AuthorizedAPI, to
 // removeTokenWith limits only the call of the service by serviceCtx.
 func (b *Bridge) removeTokenWith(ctx, serviceCtx context.Context, api *keboola.AuthorizedAPI, token keboolasink.Token) (routeMissing bool, err error) {
 	if b.removesByService() && b.tokenRemover != nil {
-		decrypted, err := token.DecryptToken(serviceCtx, b.tokenEncryptor, cloudencrypt.Metadata{"sink": token.String()})
-		if err != nil {
-			// The end of the context says nothing about the stored secret.
-			if serviceCtx.Err() != nil {
-				return false, err
-			}
-			return false, errors.Errorf(`%w: %w`, errTokenDecryption, err)
-		}
-		if decrypted.Token == "" && api == nil {
-			return false, errTokenSecretMissing
-		}
-
-		// Without the secret only the caller's token can remove it, by the ID.
-		if decrypted.Token != "" {
-			cause, _ := ctx.Value(causeCredentialKey{}).(string)
-			err = b.tokenRemover.RemoveToken(serviceCtx, TokenRemovalRequest{ProjectID: token.ProjectID, Secret: decrypted.Token, CauseCredential: cause})
-			if !errors.Is(err, ErrTokenRemovalRouteMissing) || api == nil {
-				return false, err
-			}
+		err := b.removeAsService(ctx, serviceCtx, token)
+		// Without the secret, or without the route, only the caller's token can remove it, by the ID.
+		switch {
+		case api != nil && errors.Is(err, errTokenSecretMissing):
+		case api != nil && errors.Is(err, ErrTokenRemovalRouteMissing):
 			routeMissing = true
+		default:
+			return false, err
 		}
 	}
 
@@ -140,6 +129,24 @@ func (b *Bridge) removeTokenWith(ctx, serviceCtx context.Context, api *keboola.A
 	}
 
 	return routeMissing, b.deleteTokenAsCaller(ctx, api, token.ID())
+}
+
+// removeAsService sends the stored secret of the token to the remover, the cause is taken from ctx.
+func (b *Bridge) removeAsService(ctx, serviceCtx context.Context, token keboolasink.Token) error {
+	decrypted, err := token.DecryptToken(serviceCtx, b.tokenEncryptor, cloudencrypt.Metadata{"sink": token.String()})
+	if err != nil {
+		// The end of the context says nothing about the stored secret.
+		if serviceCtx.Err() != nil {
+			return err
+		}
+		return errors.Errorf(`%w: %w`, errTokenDecryption, err)
+	}
+	if decrypted.Token == "" {
+		return errTokenSecretMissing
+	}
+
+	cause, _ := ctx.Value(causeCredentialKey{}).(string)
+	return b.tokenRemover.RemoveToken(serviceCtx, TokenRemovalRequest{ProjectID: token.ProjectID, Secret: decrypted.Token, CauseCredential: cause})
 }
 
 func (b *Bridge) deleteTokenAsCaller(ctx context.Context, api *keboola.AuthorizedAPI, tokenID string) error {
@@ -212,7 +219,7 @@ func (b *Bridge) removeRecorded(ctx context.Context, api *keboola.AuthorizedAPI,
 
 // tokenInUse is true if the token is the one saved for its sink. It ends with ctx, unlike a write of a record.
 func (b *Bridge) tokenInUse(ctx context.Context, token keboolasink.Token) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, b.config.TokenRemovalRecordTimeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, b.config.TokenRemovalRecordTimeout, errors.New("check of the token in use timeout"))
 	defer cancel()
 
 	var active *keboolasink.Token
@@ -286,7 +293,7 @@ func (b *Bridge) postponed(removal keboolasink.TokenRemoval) keboolasink.TokenRe
 
 // recordContext is independent of the operation, a record is written also when its time is up.
 func (b *Bridge) recordContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), b.config.TokenRemovalRecordTimeout)
+	return context.WithTimeoutCause(context.WithoutCancel(ctx), b.config.TokenRemovalRecordTimeout, errors.New("token removal record timeout"))
 }
 
 func (b *Bridge) keepTokenRemoval(ctx context.Context, removal keboolasink.TokenRemoval) {
@@ -338,6 +345,7 @@ func (b *Bridge) RetryTokenRemovals(ctx context.Context) (err error) {
 	}
 
 	// The order is random, so that records which fail do not keep the others waiting.
+	//nolint:gosec // G404: a weak random number generator is enough for the order
 	rand.Shuffle(len(removals), func(i, j int) { removals[i], removals[j] = removals[j], removals[i] })
 
 	failures := 0
@@ -376,7 +384,7 @@ func (b *Bridge) tokenRemovals(ctx context.Context) (out []keboolasink.TokenRemo
 		if err != nil || (removal.Record.Token == nil && removal.Record.EncryptedToken == "") {
 			// The value may hold a secret, only the key is logged.
 			b.logger.Errorf(ctx, `cannot read the removal record "%s", it is skipped`, string(kv.Key))
-			return nil
+			return nil //nolint:nilerr // the other records are read anyway
 		}
 
 		out = append(out, removal)
