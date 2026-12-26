@@ -40,7 +40,8 @@ const (
 	sessionRefresh = time.Hour
 	sessionExpire  = 24 * time.Hour
 
-	sessionCookieName = CookieName + "_ticket"
+	sessionCookieName   = CookieName + "_ticket"
+	csrfPerRequestLimit = 5
 
 	// statusClientClosedRequest is nginx's status for a request the client aborted, so the access log does not show 200.
 	statusClientClosedRequest = 499
@@ -141,6 +142,8 @@ func proxyConfig(
 	v.Cookie.Secret = secret
 	v.Cookie.Domains = []string{domain}
 	v.Cookie.SameSite = "strict"
+	v.Cookie.CSRFPerRequest = true
+	v.Cookie.CSRFPerRequestLimit = csrfPerRequestLimit
 	v.Cookie.Refresh = sessionRefresh
 	if oAuthProvider.RefreshTokensSingleUse() {
 		// See docs/apps-proxy/login-session.md, section "GitLab: no refresh".
