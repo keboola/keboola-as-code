@@ -29,8 +29,12 @@ type workloadCase struct {
 
 // unsignedJWT is a synthetic token: only its subject matters to the service.
 func unsignedJWT(subject string) string {
-	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"` + subject + `"}`))
-	return "eyJhbGciOiJub25lIn0." + payload + ".signature"
+	return jwtWithClaims(`{"sub":"` + subject + `"}`)
+}
+
+// jwtWithClaims is a synthetic token with the given bytes as its claims.
+func jwtWithClaims(claims string) string {
+	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".signature"
 }
 
 // serviceAccountJWT is an unsigned token with the claims a Kubernetes ServiceAccount token carries, all made up.
@@ -67,6 +71,9 @@ func TestStreamServer_WorkloadTokens(t *testing.T) {
 		"storage header, padded claims": {map[string]string{storage: padded(workload)}, 403, refusedCode, false},
 		"authorization, padded claims":  {map[string]string{authorization: "Bearer " + padded(workload)}, 403, refusedCode, false},
 		"shortest claims":               {map[string]string{storage: unsignedJWT("system:serviceaccount:")}, 403, refusedCode, false},
+		"storage header, white space before claims": {
+			map[string]string{storage: jwtWithClaims(" \t\r\n" + `{"sub":"system:serviceaccount:namespace:name"}`)}, 403, refusedCode, false,
+		},
 		// The token is found after another value too, not only where the claims are the second part.
 		"storage header, after another value": {map[string]string{storage: "123-456-abc," + workload}, 403, refusedCode, false},
 		"authorization, after another value": {
