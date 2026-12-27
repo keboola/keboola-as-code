@@ -119,20 +119,15 @@ func (b *Bridge) rollbackToken(ctx context.Context, sinkKey key.SinkKey, token k
 		storeErr = b.keepTokenRemoval(ctx, record)
 	}
 
-	// Nothing repeats the deletion of a token without a record.
-	failed := func(err error) error {
-		if storeErr != nil {
-			b.logger.Errorf(ctx, `cannot keep the record of token "%s", it has to be deleted by hand: %s`, token.ID, storeErr)
-		}
-		return errors.Errorf(`cannot delete token "%s": %w`, token.ID, err)
-	}
-
 	// The commit of the operation may be applied although it reports an error, for example if the answer is lost.
 	readCtx, cancelRead := b.recordContext(ctx)
 	defer cancelRead()
 	inUse, err := b.tokenInUse(readCtx, sinkKey, token.ID)
 	if err != nil {
-		return failed(err)
+		if storeErr != nil {
+			b.logger.Errorf(ctx, `cannot keep the record of token "%s" and cannot find out whether its sink uses it, check it before it is deleted by hand: %s`, token.ID, storeErr)
+		}
+		return errors.Errorf(`cannot delete token "%s": %w`, token.ID, err)
 	}
 	if inUse {
 		b.logger.Infof(ctx, `token "%s" is used by the sink, it is not deleted`, token.ID)
@@ -143,7 +138,11 @@ func (b *Bridge) rollbackToken(ctx context.Context, sinkKey key.SinkKey, token k
 	}
 
 	if err := b.deleteTokenByItself(ctx, token.ID, token.Token); err != nil {
-		return failed(err)
+		// Nothing repeats the deletion of a token without a record.
+		if storeErr != nil {
+			b.logger.Errorf(ctx, `cannot keep the record of token "%s", it has to be deleted by hand: %s`, token.ID, storeErr)
+		}
+		return errors.Errorf(`cannot delete token "%s": %w`, token.ID, err)
 	}
 
 	if storeErr == nil {
@@ -196,7 +195,7 @@ func (b *Bridge) RetryTokenRemovals(ctx context.Context) error {
 	var records []keboolasink.Token
 	err := b.schema.TokenRemoval().GetAllRaw(b.client).Do(ctx).ForEach(func(kv *op.KeyValue, _ *iterator.Header) error {
 		record, err := b.schema.TokenRemoval().Decode(ctx, kv)
-		if err != nil || (record.Token == nil && record.EncryptedToken == "") || record.ID() == "" {
+		if err != nil || !isRemovable(record) {
 			// The value may hold a secret, only the key is logged.
 			b.logger.Errorf(ctx, `cannot read the removal record "%s", it is skipped`, string(kv.Key))
 			return nil //nolint:nilerr // the other records are read anyway
@@ -217,6 +216,13 @@ func (b *Bridge) RetryTokenRemovals(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// isRemovable is true if the record names its sink and its token, the keys of an incomplete one cannot be built.
+func isRemovable(record keboolasink.Token) bool {
+	hasSink := record.ProjectID != 0 && record.BranchID != 0 && record.SourceID != "" && record.SinkID != ""
+	hasToken := record.Token != nil || record.EncryptedToken != ""
+	return hasSink && hasToken && record.ID() != ""
 }
 
 // StartTokenRemovalRetry repeats failed deletions periodically until the process is shut down.

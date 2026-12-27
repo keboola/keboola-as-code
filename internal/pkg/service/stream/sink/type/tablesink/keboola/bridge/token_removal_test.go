@@ -61,6 +61,31 @@ type removalTest struct {
 	deletedIDs []string
 }
 
+// owner is the node to which the retry is assigned.
+type owner struct{}
+
+func (owner) IsOwner(string) (bool, error) { return true, nil }
+
+// notOwner is a node to which the retry is not assigned.
+type notOwner struct {
+	asked atomic.Int64
+}
+
+func (v *notOwner) IsOwner(string) (bool, error) {
+	v.asked.Add(1)
+	return false, nil
+}
+
+// noRecordKV refuses every write of a removal record.
+type noRecordKV struct{ etcd.KV }
+
+func (f noRecordKV) Do(ctx context.Context, o etcd.Op) (etcd.OpResponse, error) {
+	if o.IsPut() && strings.Contains(string(o.KeyBytes()), "/token-removal/") {
+		return etcd.OpResponse{}, errors.New("no write")
+	}
+	return f.KV.Do(ctx, o)
+}
+
 // newRemovalTest creates a Keboola table sink with its token.
 func newRemovalTest(t *testing.T, modify ...func(cfg *config.Config)) *removalTest {
 	t.Helper()
@@ -342,16 +367,6 @@ func TestBridge_RetryLoopRemovesTheKeptToken(t *testing.T) {
 	v.d.Process().WaitForShutdown()
 }
 
-// notOwner is a node to which the retry is not assigned.
-type notOwner struct {
-	asked atomic.Int64
-}
-
-func (v *notOwner) IsOwner(string) (bool, error) {
-	v.asked.Add(1)
-	return false, nil
-}
-
 func TestBridge_RetryLoopOfAnotherNodeSendsNothing(t *testing.T) {
 	t.Parallel()
 
@@ -501,7 +516,17 @@ func TestBridge_RetryPassSkipsARecordWhichCannotBeRead(t *testing.T) {
 	v := newRemovalTest(t)
 	v.keep(t, keboolasink.Token{Token: &keboola.Token{ID: "999", Token: "secret"}})
 	// A value which is not a record, an empty one and records without the ID of the token
-	broken := []string{"not-a-record", "{}", `{"encryptedToken":"abc"}`, `{"token":{"token":"other"}}`}
+	sink := `"projectId":123,"branchId":456,"sourceId":"my-source","sinkId":"my-sink"`
+	broken := []string{
+		"not-a-record",
+		"{}",
+		"{" + sink + `,"encryptedToken":"abc"}`,
+		"{" + sink + `,"token":{"token":"other"}}`,
+		// Records of a token without the whole key of its sink
+		`{"tokenId":"8","encryptedToken":"abc"}`,
+		`{"token":{"id":"8","token":"other"}}`,
+		`{"projectId":123,"branchId":456,"sourceId":"my-source","token":{"id":"8","token":"other"}}`,
+	}
 	for i, value := range broken {
 		k := schema.New(v.d.EtcdSerde()).TokenRemoval().ForToken(v.sinkKey, strconv.Itoa(i)).Key()
 		_, err := v.client.Put(v.ctx, k, value)
@@ -548,4 +573,89 @@ func TestBridge_TokenOfAnUnknownUseIsNotRemoved(t *testing.T) {
 	assert.Empty(t, v.deletions())
 	assert.Equal(t, []string{"999"}, v.waiting(t))
 	assert.Equal(t, 1, strings.Count(v.mocked.DebugLogger().AllMessages(), "cannot delete token"))
+}
+
+func TestBridge_RollbackSaysWhichTokenStaysWithoutARecord(t *testing.T) {
+	t.Parallel()
+
+	const byHand = `token \"999\", it has to be deleted by hand`
+	cases := []struct {
+		name string
+		// inUse saves the token 999 as the one of the sink, unknownUse makes the saved one unreadable.
+		inUse, unknownUse, refused bool
+		log                        string
+	}{
+		{name: "deleted"},
+		{name: "deletion refused", refused: true, log: byHand},
+		{name: "in use", inUse: true},
+		{name: "unknown use", unknownUse: true, log: "check it before it is deleted by hand"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			v := newRemovalTest(t)
+			activeKey := schema.New(v.d.EtcdSerde()).Token().ForSink(v.sinkKey)
+			if tc.inUse {
+				active := keboolasink.Token{SinkKey: v.sinkKey, Token: &keboola.Token{ID: "999", Token: "secret"}}
+				require.NoError(t, activeKey.Put(v.client, active).Do(v.ctx).Err())
+			}
+			if tc.unknownUse {
+				_, err := v.client.Put(v.ctx, activeKey.Key(), "not-a-token")
+				require.NoError(t, err)
+			}
+			if tc.refused {
+				v.answerDelete(http.StatusForbidden, "accessDenied")
+			}
+			// The client of the bridge, the test reads and writes with another one.
+			client := v.d.EtcdClient()
+			client.KV = noRecordKV{KV: client.KV}
+
+			err := v.d.KeboolaSinkBridge().RollbackToken(v.ctx, v.sinkKey, keboola.Token{ID: "999", Token: "secret"})
+
+			assert.Equal(t, tc.refused || tc.unknownUse, err != nil)
+			logs := v.mocked.DebugLogger().AllMessages()
+			if tc.log == "" {
+				assert.NotContains(t, logs, "by hand")
+			} else {
+				assert.Contains(t, logs, tc.log)
+				assert.Contains(t, logs, "no write")
+			}
+			if tc.unknownUse {
+				assert.NotContains(t, logs, byHand)
+			}
+		})
+	}
+}
+
+func TestBridge_ShutdownEndsThePass(t *testing.T) {
+	t.Parallel()
+
+	const interval = 5 * time.Second
+	v := newRemovalTest(t, func(cfg *config.Config) { cfg.Sink.Table.Keboola.TokenRemovalRetryInterval = interval })
+	for _, id := range []string{"901", "902", "903"} {
+		v.keep(t, keboolasink.Token{Token: &keboola.Token{ID: id, Token: "secret"}})
+	}
+	left, ended := make(chan time.Duration, 3), make(chan struct{}, 3)
+	v.onDelete(func(req *http.Request) (*http.Response, error) {
+		deadline, _ := req.Context().Deadline()
+		left <- time.Until(deadline)
+		<-req.Context().Done()
+		ended <- struct{}{}
+		return nil, req.Context().Err()
+	})
+
+	v.d.KeboolaSinkBridge().StartTokenRemovalRetry(owner{})
+	v.clk.Advance(interval)
+	untilDeadline := <-left
+	v.d.Process().Shutdown(v.ctx, errors.New("bye bye"))
+	v.d.Process().WaitForShutdown()
+
+	assert.LessOrEqual(t, untilDeadline, interval, "a pass ends before the next one is due")
+	require.Len(t, ended, 1)
+	assert.Equal(t, []string{"901", "902", "903"}, v.waiting(t))
+	logs := v.mocked.DebugLogger().AllMessages()
+	assert.Equal(t, 1, strings.Count(logs, "cannot delete token"), "the other records are not tried")
+	assert.NotContains(t, logs, "cannot repeat the removal")
 }
