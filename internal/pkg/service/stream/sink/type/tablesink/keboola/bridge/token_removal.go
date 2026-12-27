@@ -25,6 +25,13 @@ const (
 	errCodeTokenNotFound = "storage.tokens.notFound"
 )
 
+// TokenRemovalGroup is the distribution group of the nodes which repeat failed deletions.
+const TokenRemovalGroup = "sink.token.removal" // nolint: gosec // a group name, not a credential
+
+type tokenRemovalDistribution interface {
+	IsOwner(key string) (bool, error)
+}
+
 // deleteTokenByItself deletes the token with its own secret, so it does not depend on the rights of any caller.
 // A nil error means that the token does not exist any more.
 func (b *Bridge) deleteTokenByItself(ctx context.Context, tokenID, secret string) error {
@@ -109,7 +116,15 @@ func (b *Bridge) rollbackToken(ctx context.Context, sinkKey key.SinkKey, token k
 	// A token which cannot be encrypted is not stored, its deletion is tried once.
 	record, storeErr := b.storedToken(recordCtx, sinkKey, token, metadata)
 	if storeErr == nil {
-		b.keepTokenRemoval(ctx, record)
+		storeErr = b.keepTokenRemoval(ctx, record)
+	}
+
+	// Nothing repeats the deletion of a token without a record.
+	failed := func(err error) error {
+		if storeErr != nil {
+			b.logger.Errorf(ctx, `cannot keep the record of token "%s", it has to be deleted by hand: %s`, token.ID, storeErr)
+		}
+		return errors.Errorf(`cannot delete token "%s": %w`, token.ID, err)
 	}
 
 	// The commit of the operation may be applied although it reports an error, for example if the answer is lost.
@@ -117,7 +132,7 @@ func (b *Bridge) rollbackToken(ctx context.Context, sinkKey key.SinkKey, token k
 	defer cancelRead()
 	inUse, err := b.tokenInUse(readCtx, sinkKey, token.ID)
 	if err != nil {
-		return errors.Errorf(`cannot delete token "%s": %w`, token.ID, err)
+		return failed(err)
 	}
 	if inUse {
 		b.logger.Infof(ctx, `token "%s" is used by the sink, it is not deleted`, token.ID)
@@ -128,7 +143,7 @@ func (b *Bridge) rollbackToken(ctx context.Context, sinkKey key.SinkKey, token k
 	}
 
 	if err := b.deleteTokenByItself(ctx, token.ID, token.Token); err != nil {
-		return errors.Errorf(`cannot delete token "%s": %w`, token.ID, err)
+		return failed(err)
 	}
 
 	if storeErr == nil {
@@ -159,13 +174,11 @@ func (b *Bridge) recordContext(ctx context.Context) (context.Context, context.Ca
 	return context.WithTimeoutCause(context.WithoutCancel(ctx), b.config.TokenRemovalRecordTimeout, errors.New("token removal record timeout"))
 }
 
-func (b *Bridge) keepTokenRemoval(ctx context.Context, record keboolasink.Token) {
+func (b *Bridge) keepTokenRemoval(ctx context.Context, record keboolasink.Token) error {
 	ctx, cancel := b.recordContext(ctx)
 	defer cancel()
 	k := b.schema.TokenRemoval().ForToken(record.SinkKey, record.ID())
-	if err := k.Put(b.client, record).Do(ctx).Err(); err != nil {
-		b.logger.Errorf(ctx, `cannot keep the record of token "%s", it has to be deleted by hand: %s`, record.ID(), err)
-	}
+	return k.Put(b.client, record).Do(ctx).Err()
 }
 
 func (b *Bridge) dropTokenRemoval(ctx context.Context, record keboolasink.Token) {
@@ -183,7 +196,7 @@ func (b *Bridge) RetryTokenRemovals(ctx context.Context) error {
 	var records []keboolasink.Token
 	err := b.schema.TokenRemoval().GetAllRaw(b.client).Do(ctx).ForEach(func(kv *op.KeyValue, _ *iterator.Header) error {
 		record, err := b.schema.TokenRemoval().Decode(ctx, kv)
-		if err != nil || (record.Token == nil && record.EncryptedToken == "") {
+		if err != nil || (record.Token == nil && record.EncryptedToken == "") || record.ID() == "" {
 			// The value may hold a secret, only the key is logged.
 			b.logger.Errorf(ctx, `cannot read the removal record "%s", it is skipped`, string(kv.Key))
 			return nil //nolint:nilerr // the other records are read anyway
@@ -197,6 +210,9 @@ func (b *Bridge) RetryTokenRemovals(ctx context.Context) error {
 	}
 
 	for _, record := range records {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
 		b.removeRecorded(ctx, record, "token")
 	}
 
@@ -204,7 +220,8 @@ func (b *Bridge) RetryTokenRemovals(ctx context.Context) error {
 }
 
 // StartTokenRemovalRetry repeats failed deletions periodically until the process is shut down.
-func (b *Bridge) StartTokenRemovalRetry() {
+// Only the node which owns the work runs a pass.
+func (b *Bridge) StartTokenRemovalRetry(distribution tokenRemovalDistribution) {
 	// The loop belongs to the process, not to a request.
 	ctx, cancel := context.WithCancelCause(context.Background())
 	wg := &sync.WaitGroup{}
@@ -221,10 +238,23 @@ func (b *Bridge) StartTokenRemovalRetry() {
 			case <-ctx.Done():
 				return
 			case <-ticker.Chan():
-				if err := b.RetryTokenRemovals(ctx); err != nil {
+				if isOwner, err := distribution.IsOwner(TokenRemovalGroup); err != nil {
 					b.logger.Warnf(ctx, "cannot repeat the removal of sink tokens: %s", err)
+				} else if isOwner {
+					b.retryPass(ctx)
 				}
 			}
 		}
 	})
+}
+
+// retryPass is one pass of the retry loop, it ends before the next one is due.
+func (b *Bridge) retryPass(ctx context.Context) {
+	passCtx, cancel := context.WithTimeoutCause(ctx, b.config.TokenRemovalRetryInterval, errors.New("sink token removal pass timeout"))
+	defer cancel()
+
+	// An error caused by the shutdown is expected.
+	if err := b.RetryTokenRemovals(passCtx); err != nil && ctx.Err() == nil {
+		b.logger.Warnf(ctx, "cannot repeat the removal of sink tokens: %s", err)
+	}
 }

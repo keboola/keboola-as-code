@@ -18,6 +18,12 @@ type (
 	Token struct {
 		etcdop.PrefixT[keboolasink.Token]
 	}
+
+	// TokenRemoval is an etcd prefix that stores the tokens which have to be removed.
+	TokenRemoval struct {
+		etcdop.PrefixT[keboolasink.Token]
+		serde *serde.Serde
+	}
 )
 
 func forToken(s *serde.Serde) Token {
@@ -26,12 +32,6 @@ func forToken(s *serde.Serde) Token {
 
 func (v Token) ForSink(k key.SinkKey) etcdop.KeyT[keboolasink.Token] {
 	return v.Key(k.String())
-}
-
-// TokenRemoval is an etcd prefix that stores the tokens which have to be removed.
-type TokenRemoval struct {
-	etcdop.PrefixT[keboolasink.Token]
-	serde *serde.Serde
 }
 
 func forTokenRemoval(s *serde.Serde) TokenRemoval {

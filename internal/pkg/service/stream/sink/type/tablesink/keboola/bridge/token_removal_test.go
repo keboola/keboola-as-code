@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,9 +30,11 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/encryption"
 	keboolasink "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge/model/schema"
 	bridgeTest "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge/test"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/test"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
 const (
@@ -325,12 +329,62 @@ func TestBridge_RetryLoopRemovesTheKeptToken(t *testing.T) {
 	v.disableSink(t)
 	v.answerDelete(http.StatusNoContent, "")
 
-	v.d.KeboolaSinkBridge().StartTokenRemovalRetry()
+	group, err := v.d.DistributionNode().Group(bridge.TokenRemovalGroup)
+	require.NoError(t, err)
+	v.d.KeboolaSinkBridge().StartTokenRemovalRetry(group)
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		v.clk.Advance(keboolasink.NewConfig().TokenRemovalRetryInterval)
 		assert.Empty(c, v.waiting(t))
 	}, 30*time.Second, 50*time.Millisecond)
+
+	v.d.Process().Shutdown(v.ctx, errors.New("bye bye"))
+	v.d.Process().WaitForShutdown()
+}
+
+// notOwner is a node to which the retry is not assigned.
+type notOwner struct {
+	asked atomic.Int64
+}
+
+func (v *notOwner) IsOwner(string) (bool, error) {
+	v.asked.Add(1)
+	return false, nil
+}
+
+func TestBridge_RetryLoopOfAnotherNodeSendsNothing(t *testing.T) {
+	t.Parallel()
+
+	v := newRemovalTest(t)
+	v.answerDelete(http.StatusForbidden, "accessDenied")
+	v.disableSink(t)
+	node := &notOwner{}
+
+	v.d.KeboolaSinkBridge().StartTokenRemovalRetry(node)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		v.clk.Advance(keboolasink.NewConfig().TokenRemovalRetryInterval)
+		assert.GreaterOrEqual(c, node.asked.Load(), int64(2))
+	}, 30*time.Second, 50*time.Millisecond)
+	v.d.Process().Shutdown(v.ctx, errors.New("bye bye"))
+	v.d.Process().WaitForShutdown()
+
+	assert.Len(t, v.deletions(), 1, "only the request of the disable")
+	assert.Equal(t, []string{"1001"}, v.waiting(t))
+}
+
+// The record is written also when the time of the operation is up.
+func TestBridge_RollbackWithAnEndedContextKeepsTheRecord(t *testing.T) {
+	t.Parallel()
+
+	v := newRemovalTest(t)
+	ctx, cancel := context.WithCancelCause(v.ctx)
+	cancel(errors.New("the time of the operation is up"))
+
+	err := v.d.KeboolaSinkBridge().RollbackToken(ctx, v.sinkKey, keboola.Token{ID: "999", Token: "secret"})
+
+	require.Error(t, err)
+	assert.Equal(t, []string{"999"}, v.waiting(t))
+	assert.NotContains(t, v.mocked.DebugLogger().AllMessages(), "has to be deleted by hand")
 }
 
 func TestBridge_RollbackDeletesTheNewToken(t *testing.T) {
@@ -446,15 +500,19 @@ func TestBridge_RetryPassSkipsARecordWhichCannotBeRead(t *testing.T) {
 
 	v := newRemovalTest(t)
 	v.keep(t, keboolasink.Token{Token: &keboola.Token{ID: "999", Token: "secret"}})
-	broken := schema.New(v.d.EtcdSerde()).TokenRemoval().ForToken(v.sinkKey, "1").Key()
-	_, err := v.client.Put(v.ctx, broken, "not-a-record")
-	require.NoError(t, err)
+	// A value which is not a record, an empty one and records without the ID of the token
+	broken := []string{"not-a-record", "{}", `{"encryptedToken":"abc"}`, `{"token":{"token":"other"}}`}
+	for i, value := range broken {
+		k := schema.New(v.d.EtcdSerde()).TokenRemoval().ForToken(v.sinkKey, strconv.Itoa(i)).Key()
+		_, err := v.client.Put(v.ctx, k, value)
+		require.NoError(t, err)
+	}
 
 	v.retry(t)
 
 	assert.Equal(t, []string{"secret"}, v.deletions())
 	logs := v.mocked.DebugLogger().AllMessages()
-	assert.Contains(t, logs, "cannot read the removal record")
+	assert.Equal(t, len(broken), strings.Count(logs, "cannot read the removal record"))
 	assert.NotContains(t, logs, "not-a-record")
 }
 

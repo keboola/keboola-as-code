@@ -15,6 +15,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/service"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/config"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 	swaggerui "github.com/keboola/keboola-as-code/third_party"
 )
@@ -29,7 +30,11 @@ const (
 
 func Start(ctx context.Context, d dependencies.APIScope, cfg config.Config) error {
 	// Sink tokens whose deletion failed are deleted again in the background.
-	d.KeboolaSinkBridge().StartTokenRemovalRetry()
+	tokenRemovalGroup, err := d.DistributionNode().Group(bridge.TokenRemovalGroup)
+	if err != nil {
+		return err
+	}
+	d.KeboolaSinkBridge().StartTokenRemovalRetry(tokenRemovalGroup)
 
 	// Start HTTP server
 	return NewServer(ctx, d, cfg).Start(ctx)
