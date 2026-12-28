@@ -110,7 +110,7 @@ func StartNetworkFileServer(d serverDependencies, nodeID, hostname string, cfg l
 func (s *NetworkFileServer) serve(listener net.Listener) error {
 	srv := grpc.NewServer(
 		grpc.StatsHandler(
-			otelgrpc.NewClientHandler(
+			otelgrpc.NewServerHandler(
 				otelgrpc.WithMeterProvider(s.telemetry.MeterProvider()),
 				otelgrpc.WithTracerProvider(s.telemetry.TracerProvider()),
 			),
