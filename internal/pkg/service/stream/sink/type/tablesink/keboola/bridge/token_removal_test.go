@@ -64,20 +64,20 @@ type removalTest struct {
 // owner is the node to which the retry is assigned.
 type owner struct{}
 
-func (owner) IsOwner(string) (bool, error) { return true, nil }
-
 // notOwner is a node to which the retry is not assigned.
 type notOwner struct {
 	asked atomic.Int64
 }
 
+// noRecordKV refuses every write of a removal record.
+type noRecordKV struct{ etcd.KV }
+
+func (owner) IsOwner(string) (bool, error) { return true, nil }
+
 func (v *notOwner) IsOwner(string) (bool, error) {
 	v.asked.Add(1)
 	return false, nil
 }
-
-// noRecordKV refuses every write of a removal record.
-type noRecordKV struct{ etcd.KV }
 
 func (f noRecordKV) Do(ctx context.Context, o etcd.Op) (etcd.OpResponse, error) {
 	if o.IsPut() && strings.Contains(string(o.KeyBytes()), "/token-removal/") {
@@ -526,6 +526,11 @@ func TestBridge_RetryPassSkipsARecordWhichCannotBeRead(t *testing.T) {
 		`{"tokenId":"8","encryptedToken":"abc"}`,
 		`{"token":{"id":"8","token":"other"}}`,
 		`{"projectId":123,"branchId":456,"sourceId":"my-source","token":{"id":"8","token":"other"}}`,
+		`{"branchId":456,"sourceId":"my-source","sinkId":"my-sink","token":{"id":"8","token":"other"}}`,
+		`{"projectId":123,"sourceId":"my-source","sinkId":"my-sink","token":{"id":"8","token":"other"}}`,
+		`{"projectId":123,"branchId":456,"sinkId":"my-sink","token":{"id":"8","token":"other"}}`,
+		// A record of a sink without a token
+		"{" + sink + `,"tokenId":"8"}`,
 	}
 	for i, value := range broken {
 		k := schema.New(v.d.EtcdSerde()).TokenRemoval().ForToken(v.sinkKey, strconv.Itoa(i)).Key()
