@@ -22,39 +22,29 @@ import (
 func (b *Bridge) deleteTokenOnSinkDeactivation() {
 	b.plugins.Collection().OnSinkDeactivation(func(ctx context.Context, now time.Time, by definition.By, original, sink *definition.Sink) error {
 		if b.isKeboolaTableSink(sink) {
-			api, err := b.apiProvider.APIFromContext(ctx)
-			if err != nil {
-				return err
-			}
-
-			op.AtomicOpCtxFrom(ctx).AddFrom(b.deleteToken(api, sink.SinkKey))
+			op.AtomicOpCtxFrom(ctx).AddFrom(b.deleteToken(sink.SinkKey))
 		}
 		return nil
 	})
 }
 
-func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey) *op.AtomicOp[op.NoResult] {
+func (b *Bridge) deleteToken(sinkKey key.SinkKey) *op.AtomicOp[op.NoResult] {
 	var oldToken keboolasink.Token
 	return op.Atomic(b.client, &op.NoResult{}).
 		Read(func(ctx context.Context) op.Op {
 			return b.schema.Token().ForSink(sinkKey).GetOrErr(b.client).WithResultTo(&oldToken)
 		}).
+		// The record is kept until the token is gone.
 		Write(func(ctx context.Context) op.Op {
-			// Delete old token
-			tokenID := oldToken.ID()
-			ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", tokenID))
-			b.logger.Info(ctx, "deleting token")
-			err := api.DeleteTokenRequest(tokenID).SendOrErr(ctx)
-			// ErrorOp is not critical, log it only
-			if err != nil {
-				err = errors.Errorf(`cannot delete token: %w`, err)
-				b.logger.Warn(ctx, err.Error())
+			return op.Txn(b.client).Merge(
+				b.schema.Token().ForSink(sinkKey).Delete(b.client),
+				b.schema.TokenRemoval().ForToken(sinkKey, oldToken.ID()).Put(b.client, oldToken),
+			)
+		}).
+		AddProcessor(func(ctx context.Context, r *op.Result[op.NoResult]) {
+			if r.Err() == nil {
+				b.removeRecorded(ctx, oldToken, "token")
 			}
-
-			b.logger.Info(ctx, "deleted token")
-
-			// Delete token from database
-			return b.schema.Token().ForSink(sinkKey).Delete(b.client)
 		})
 }
 
@@ -131,30 +121,26 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 	// Register rollback
 	rollback.FromContext(ctx).Add(func(ctx context.Context) error {
 		b.logger.Info(ctx, "rollback: deleting token")
-		return api.DeleteTokenRequest(result.ID).SendOrErr(ctx)
+		return b.rollbackToken(ctx, sink.SinkKey, *result, metadata)
 	})
 
 	// Update atomic operation
-	newToken = keboolasink.Token{
-		SinkKey: sink.SinkKey,
-		TokenID: result.ID,
-	}
-
-	if b.tokenEncryptor != nil {
-		// Encrypt token
-		ciphertext, err := b.tokenEncryptor.Encrypt(ctx, *result, metadata)
-		if err != nil {
-			return keboola.Token{}, err
-		}
-		newToken.EncryptedToken = string(ciphertext)
-	} else {
-		newToken.Token = result
+	newToken, err = b.storedToken(ctx, sink.SinkKey, *result, metadata)
+	if err != nil {
+		return keboola.Token{}, err
 	}
 
 	op.AtomicOpCtxFrom(ctx).AddFrom(op.Atomic(b.client, &newToken).
 		// Save token to database
 		Write(func(ctx context.Context) op.Op {
-			return b.schema.Token().ForSink(sink.SinkKey).Put(b.client, newToken)
+			put := b.schema.Token().ForSink(sink.SinkKey).Put(b.client, newToken)
+			if existingToken == nil {
+				return put
+			}
+
+			// The record of the old token is overwritten, so its removal is kept in the same transaction.
+			keep := b.schema.TokenRemoval().ForToken(sink.SinkKey, existingToken.ID()).Put(b.client, *existingToken)
+			return op.Txn(b.client).Merge(put, keep)
 		}).
 		// Delete old token after the new token is saved
 		AddProcessor(func(ctx context.Context, r *op.Result[keboolasink.Token]) {
@@ -164,17 +150,7 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 			}
 
 			// Delete old token
-			tokenID := existingToken.ID()
-			ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", tokenID))
-			b.logger.Info(ctx, "deleting old token")
-			if err := api.DeleteTokenRequest(tokenID).SendOrErr(ctx); err != nil {
-				// ErrorOp is not critical, log it only
-				err = errors.Errorf(`cannot delete old token: %w`, err)
-				b.logger.Warn(ctx, err.Error())
-				return
-			}
-
-			b.logger.Info(ctx, "deleted old token")
+			b.removeRecorded(ctx, *existingToken, "old token")
 		}),
 	)
 

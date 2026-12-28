@@ -136,6 +136,10 @@ sink:
             eventSendTimeout: 30s
             # Number of import jobs running in keboola for single sink
             jobLimit: 2
+            # How often a failed removal of a sink token is repeated. Validation rules: required,minDuration=1m,maxDuration=24h
+            tokenRemovalRetryInterval: 5m0s
+            # Timeout of a write of a token removal record, independent of the time left to the operation. Validation rules: required,minDuration=1s,maxDuration=60s
+            tokenRemovalRecordTimeout: 10s
 storage:
     # Mounted volumes path, each volume is in "{type}/{label}" subdir. Validation rules: required
     volumesPath: ""

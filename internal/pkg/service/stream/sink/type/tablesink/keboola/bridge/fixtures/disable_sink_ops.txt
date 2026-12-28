@@ -42,9 +42,11 @@
   004 ➡️  PUT "storage/file/level/local/123/456/my-source/my-sink/2000-01-01T01:00:00.000Z"
   // Delete token
   005 ➡️  DEL "storage/keboola/secret/token/123/456/my-source/my-sink"
+  // Keep the record of the token until it is deleted
+  006 ➡️  PUT "storage/keboola/secret/token-removal/123/456/my-source/my-sink/1001"
   // Save slice
-  006 ➡️  PUT "storage/slice/all/123/456/my-source/my-sink/2000-01-01T01:00:00.000Z/my-volume-1/2000-01-01T01:00:00.000Z"
-  007 ➡️  PUT "storage/slice/level/local/123/456/my-source/my-sink/2000-01-01T01:00:00.000Z/my-volume-1/2000-01-01T01:00:00.000Z"
+  007 ➡️  PUT "storage/slice/all/123/456/my-source/my-sink/2000-01-01T01:00:00.000Z/my-volume-1/2000-01-01T01:00:00.000Z"
+  008 ➡️  PUT "storage/slice/level/local/123/456/my-source/my-sink/2000-01-01T01:00:00.000Z/my-volume-1/2000-01-01T01:00:00.000Z"
   ➡️  ELSE:
   // File doesn't exist error message
   001 ➡️  TXN
@@ -56,3 +58,8 @@
   002   001 "storage/slice/all/123/456/my-source/my-sink/2000-01-01T01:00:00.000Z/my-volume-1/2000-01-01T01:00:00.000Z" MOD NOT_EQUAL 0
 ✔️  TXN | succeeded: true
 
+// The token is deleted: it is not the one of the sink any more, then its record is dropped
+➡️  GET "storage/keboola/secret/token/123/456/my-source/my-sink"
+✔️  GET "storage/keboola/secret/token/123/456/my-source/my-sink" | count: 0
+➡️  DEL "storage/keboola/secret/token-removal/123/456/my-source/my-sink/1001"
+✔️  DEL "storage/keboola/secret/token-removal/123/456/my-source/my-sink/1001" | count: 1
