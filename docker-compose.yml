@@ -60,6 +60,8 @@ services:
       - APPS_PROXY_SESSION_STORE_SENTINEL_ADDRS=valkey-sentinel:26379
       - APPS_PROXY_SESSION_STORE_SENTINEL_MASTER_NAME=mymaster
       - DD_AGENT_HOST=datadog
+      # No OTLP collector runs locally
+      - OTEL_SDK_DISABLED=true
       # Etcd for unit tests
       - UNIT_ETCD_ENABLED=true
       - UNIT_ETCD_ENDPOINT=etcd:2379

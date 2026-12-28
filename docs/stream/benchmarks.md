@@ -141,20 +141,3 @@ Stop stream service in the background:
 ```sh
 kill $(jobs -p)
 ```
-
-
-### Datadog Profiling
-
-Datadog can be used to profile the application on a testing stack.
-
-Enable Datadog profiler via ENVs, flags or a config file:
-```sh
-export STREAM_DATADOG_PROFILER_ENABLED=true
-export STREAM_DATADOG_PROFILER_CPU=true
-export STREAM_DATADOG_PROFILER_MEMORY=true
-export STREAM_DATADOG_PROFILER_BLOCK=true     # may have big overhead
-export STREAM_DATADOG_PROFILER_MUTEX=true     # may have big overhead
-export STREAM_DATADOG_PROFILER_GOROUTINE=true # may have big overhead
-```
-
-Check results in the Datadog.
