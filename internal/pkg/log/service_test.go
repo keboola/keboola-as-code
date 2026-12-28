@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -92,6 +94,12 @@ func TestServiceLogger_WithTraceIDs(t *testing.T) {
 {"level":"info","message":"Without span","foo":"bar","component":"component1"}
 `
 	AssertJSONMessages(t, expected, out.String())
+
+	// AssertJSONMessages ignores unexpected keys.
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, lines, 2)
+	assert.NotContains(t, lines[1], "trace_id")
+	assert.NotContains(t, lines[1], "span_id")
 }
 
 func TestServiceLogger_WithoutTraceIDs(t *testing.T) {
@@ -104,4 +112,6 @@ func TestServiceLogger_WithoutTraceIDs(t *testing.T) {
 	NewServiceLogger(&out, false).Info(ctx, "With span")
 
 	AssertJSONMessages(t, `{"level":"info","message":"With span"}`, out.String())
+	assert.NotContains(t, out.String(), "trace_id")
+	assert.NotContains(t, out.String(), "span_id")
 }

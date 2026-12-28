@@ -134,6 +134,13 @@ func newProxyWithTracerProvider(t *testing.T, upstream *url.URL, tracerProvider 
 			Value:        "/",
 			AuthRequired: new(false),
 		}},
+	}, {
+		// Without a rule the configuration is invalid, so the proxy itself answers every path with 503.
+		ID:             "789",
+		Name:           "invalid",
+		AppSlug:        new("INVALID"),
+		ProjectID:      "456",
+		UpstreamAppURL: upstream.String(),
 	}}
 	appsAPI.Register(apps)
 
@@ -382,6 +389,20 @@ func TestTracing_ProxiedServerErrorIsNotAnError(t *testing.T) { //nolint:paralle
 	servers := serverSpans(recorder)
 	require.Len(t, servers, 1)
 	assert.Equal(t, codes.Ok, servers[0].Status().Code)
+}
+
+func TestTracing_InternalPathServerErrorIsAnError(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	upstreamApp := startUpstreamApp(t)
+	upstream, err := url.Parse(upstreamApp.URL)
+	require.NoError(t, err)
+	handler, recorder, _ := newTracedProxy(t, upstream)
+
+	rec := serve(t, handler, "https://invalid-789.hub.keboola.local/_proxy/sign_in", nil)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+
+	servers := serverSpans(recorder)
+	require.Len(t, servers, 1)
+	assert.Equal(t, codes.Error, servers[0].Status().Code)
 }
 
 func TestTracing_LogsOfRequestHaveTraceIDs(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
