@@ -664,3 +664,36 @@ func TestBridge_ShutdownEndsThePass(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(logs, "cannot delete token"), "the other records are not tried")
 	assert.NotContains(t, logs, "cannot repeat the removal")
 }
+
+// Records at the start of the order which get no answer must not use up every pass.
+func TestBridge_InterruptedPassGoesOnWithTheNextRecord(t *testing.T) {
+	t.Parallel()
+
+	v := newRemovalTest(t)
+	for _, id := range []string{"901", "902", "903"} {
+		v.keep(t, keboolasink.Token{Token: &keboola.Token{ID: id, Token: "secret"}})
+	}
+	var endPass context.CancelCauseFunc
+	v.onDelete(func(req *http.Request) (*http.Response, error) {
+		if path.Base(req.URL.Path) != "901" {
+			return httpmock.NewStringResponse(http.StatusNoContent, ""), nil
+		}
+		endPass(errors.New("no time left"))
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+	pass := func() error {
+		ctx, cancel := context.WithCancelCause(v.ctx)
+		defer cancel(nil)
+		endPass = cancel
+		return v.d.KeboolaSinkBridge().RetryTokenRemovals(ctx)
+	}
+
+	require.Error(t, pass())
+	assert.Equal(t, []string{"901"}, v.requestedIDs())
+
+	// The record without an answer is the last one now, so the pass reaches the other two.
+	require.NoError(t, pass())
+	assert.Equal(t, []string{"901", "902", "903", "901"}, v.requestedIDs())
+	assert.Equal(t, []string{"901"}, v.waiting(t))
+}
