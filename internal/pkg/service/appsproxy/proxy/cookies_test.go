@@ -168,7 +168,6 @@ func TestUpstreamCookies(t *testing.T) {
 	t.Logf("cookies set by apps-proxy: %v", recorded)
 	for _, name := range []string{
 		ticketCookieName,
-		ticketCookieName + "_csrf",
 		selector.ProviderCookie,
 		sessions.CookieName,
 		basicauth.CookieName,
@@ -176,6 +175,9 @@ func TestUpstreamCookies(t *testing.T) {
 	} {
 		require.Contains(t, recorded, name, "no flow above set this cookie")
 	}
+	require.True(t, slices.ContainsFunc(recorded, func(name string) bool {
+		return strings.HasPrefix(name, ticketCookieName+"_") && strings.HasSuffix(name, "_csrf")
+	}), "no flow above set a per-request CSRF cookie")
 
 	// Session cookies of a cookie session store, which browsers can still send.
 	sent := append(slices.Clone(recorded), oauthproxy.CookieName, oauthproxy.CookieName+"_0", oauthproxy.CookieName+"_1", oauthproxy.CookieName+"_csrf")

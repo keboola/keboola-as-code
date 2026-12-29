@@ -95,7 +95,18 @@ func (pw *pageWriter) WriteErrorPage(w http.ResponseWriter, req *http.Request, o
 	// Log warning
 	pw.logger.Warn(req.Context(), strings.Join(messages, "\n")) //nolint:contextcheck // false positive
 
+	if isCSRFError(opts.Status, joinedMessage) {
+		pw.pageWriter.WriteSignInErrorPage(w, req, &pw.app, opts.Status, joinedMessage+"\n"+opts.AppError, exceptionID)
+		return
+	}
+
 	pw.pageWriter.WriteErrorPage(w, req, &pw.app, opts.Status, joinedMessage+"\n"+opts.AppError, exceptionID)
+}
+
+const csrfErrorMessage = "Login Failed: Unable to find a valid CSRF token. Please try again."
+
+func isCSRFError(status int, message string) bool {
+	return status == http.StatusForbidden && message == csrfErrorMessage
 }
 
 func (pw *pageWriter) ProxyErrorHandler(w http.ResponseWriter, req *http.Request, err error) {

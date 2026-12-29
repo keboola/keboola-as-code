@@ -658,20 +658,24 @@ func TestAppProxyRouter(t *testing.T) {
 				assert.Contains(t, location, "https://oidc.hub.keboola.local/_proxy/callback?")
 
 				// Remove csrf cookie
-				client.Jar.SetCookies(
-					&url.URL{
-						Scheme: "https",
-						Host:   "oidc.hub.keboola.local",
-					},
-					[]*http.Cookie{
-						{
-							Name:   "_oauth2_proxy_ticket_csrf",
+				u := &url.URL{
+					Scheme: "https",
+					Host:   "oidc.hub.keboola.local",
+				}
+				var clearCookies []*http.Cookie
+				for _, c := range client.Jar.Cookies(u) {
+					if strings.HasPrefix(c.Name, "_oauth2_proxy_ticket_") && strings.HasSuffix(c.Name, "_csrf") {
+						clearCookies = append(clearCookies, &http.Cookie{
+							Name:   c.Name,
 							Value:  "",
 							Path:   "/",
 							Domain: "oidc.hub.keboola.local",
-						},
-					},
-				)
+							MaxAge: -1,
+						})
+					}
+				}
+				require.NotEmpty(t, clearCookies)
+				client.Jar.SetCookies(u, clearCookies)
 
 				// Request to proxy callback
 				request, err = http.NewRequestWithContext(t.Context(), http.MethodGet, location, nil)
@@ -836,7 +840,7 @@ func TestAppProxyRouter(t *testing.T) {
 					assert.True(t, cookies[0].Secure)
 					assert.Equal(t, http.SameSiteStrictMode, cookies[0].SameSite)
 
-					assert.Equal(t, "_oauth2_proxy_ticket_csrf", cookies[1].Name)
+					assert.Regexp(t, `^_oauth2_proxy_ticket_.*_csrf$`, cookies[1].Name)
 					assert.Equal(t, "/", cookies[1].Path)
 					assert.Equal(t, "oidc.hub.keboola.local", cookies[1].Domain)
 					assert.True(t, cookies[1].HttpOnly)
@@ -893,7 +897,7 @@ func TestAppProxyRouter(t *testing.T) {
 					assert.True(t, cookies[0].Secure)
 					assert.Equal(t, http.SameSiteStrictMode, cookies[0].SameSite)
 
-					assert.Equal(t, "_oauth2_proxy_ticket_csrf", cookies[1].Name)
+					assert.Regexp(t, `^_oauth2_proxy_ticket_.*_csrf$`, cookies[1].Name)
 					assert.Equal(t, "/", cookies[1].Path)
 					assert.Equal(t, "oidc.hub.keboola.local", cookies[1].Domain)
 					assert.True(t, cookies[1].HttpOnly)
@@ -928,7 +932,7 @@ func TestAppProxyRouter(t *testing.T) {
 
 				cookies = response.Cookies()
 				if assert.Len(t, cookies, 2) {
-					assert.Equal(t, "_oauth2_proxy_ticket_csrf", cookies[0].Name)
+					assert.Regexp(t, `^_oauth2_proxy_ticket_.*_csrf$`, cookies[0].Name)
 					assert.Empty(t, cookies[0].Value)
 					assert.Equal(t, "/", cookies[0].Path)
 					assert.Equal(t, "oidc.hub.keboola.local", cookies[0].Domain)
@@ -1004,7 +1008,7 @@ func TestAppProxyRouter(t *testing.T) {
 				assert.Contains(t, location, "/oidc/authorize?client_id=")
 				cookies = response.Cookies()
 				if assert.Len(t, cookies, 1) {
-					assert.Equal(t, "_oauth2_proxy_ticket_csrf", cookies[0].Name)
+					assert.Regexp(t, `^_oauth2_proxy_ticket_.*_csrf$`, cookies[0].Name)
 					assert.Equal(t, "/", cookies[0].Path)
 					assert.Equal(t, "multi.hub.keboola.local", cookies[0].Domain)
 					assert.True(t, cookies[0].HttpOnly)
@@ -2618,7 +2622,7 @@ func TestAppProxyRouter(t *testing.T) {
 					assert.True(t, cookies[0].Secure)
 					assert.Equal(t, http.SameSiteStrictMode, cookies[0].SameSite)
 
-					assert.Equal(t, "_oauth2_proxy_ticket_csrf", cookies[1].Name)
+					assert.Regexp(t, `^_oauth2_proxy_ticket_.*_csrf$`, cookies[1].Name)
 					assert.Equal(t, "/", cookies[1].Path)
 					assert.Equal(t, "oidc.hub.keboola.local", cookies[1].Domain)
 					assert.True(t, cookies[1].HttpOnly)
@@ -2652,7 +2656,7 @@ func TestAppProxyRouter(t *testing.T) {
 				require.Equal(t, http.StatusFound, response.StatusCode)
 				cookies = response.Cookies()
 				if assert.Len(t, cookies, 2) {
-					assert.Equal(t, "_oauth2_proxy_ticket_csrf", cookies[0].Name)
+					assert.Regexp(t, `^_oauth2_proxy_ticket_.*_csrf$`, cookies[0].Name)
 					assert.Empty(t, cookies[0].Value)
 					assert.Equal(t, "/", cookies[0].Path)
 					assert.Equal(t, "oidc.hub.keboola.local", cookies[0].Domain)
