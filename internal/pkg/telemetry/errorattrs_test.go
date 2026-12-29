@@ -14,7 +14,7 @@ func TestErrorAttrs(t *testing.T) {
 	t.Parallel()
 
 	attrs := map[attribute.Key]string{}
-	for _, attr := range telemetry.ErrorAttrs(errors.New("some error")) {
+	for _, attr := range telemetry.ErrorAttrs(newErrorInHelper()) {
 		attrs[attr.Key] = attr.Value.AsString()
 	}
 
@@ -22,7 +22,7 @@ func TestErrorAttrs(t *testing.T) {
 	assert.Equal(t, "some error", attrs["error"])
 	assert.NotEmpty(t, attrs["exception.type"])
 	assert.Equal(t, attrs["exception.type"], attrs["error.type"])
-	assert.Contains(t, attrs["error.stack"], "TestErrorAttrs")
+	assert.Contains(t, attrs["error.stack"], "newErrorInHelper")
 }
 
 func TestErrorAttrs_WithoutStack(t *testing.T) {
@@ -38,6 +38,9 @@ func TestErrorAttrs_WithoutStack(t *testing.T) {
 	assert.Contains(t, attrs["error.stack"], "TestErrorAttrs_WithoutStack")
 	assert.NotContains(t, attrs, attribute.Key("error.details"))
 }
+
+// newErrorInHelper is not in the stack of the ErrorAttrs caller, only in the stack of the error.
+func newErrorInHelper() error { return errors.New("some error") }
 
 type plainError struct{}
 
