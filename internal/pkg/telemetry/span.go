@@ -41,16 +41,25 @@ func (s *span) End(errPtr *error, opts ...trace.SpanEndOption) {
 	s.span.End(opts...)
 }
 
+// errorEventOptions returns the stack trace of the error for the exception event.
+// An error without its own stack gets the stack of the End call: Datadog Error Tracking ignores an error without a stack.
 func errorEventOptions(err error) []trace.EventOption {
-	v, ok := err.(stackTracer) //nolint:errorlint // the stack of this error only, not of a wrapped one
-	if !ok {
-		return nil
+	stack := ""
+	if v, ok := err.(stackTracer); ok { //nolint:errorlint // the stack of this error only, not of a wrapped one
+		stack = formatStackTrace(v.StackTrace())
 	}
-	stack := formatStackTrace(v.StackTrace())
 	if stack == "" {
-		return nil
+		stack = formatStackTrace(endCallStack())
 	}
 	return []trace.EventOption{trace.WithAttributes(semconv.ExceptionStacktrace(stack))}
+}
+
+// endCallStack returns the stack of the function that ended the span.
+func endCallStack() []uintptr {
+	const depth = 20
+	const skip = 4 // runtime.Callers, endCallStack, errorEventOptions, span.End
+	pcs := make([]uintptr, depth)
+	return pcs[:runtime.Callers(skip, pcs)]
 }
 
 func formatStackTrace(pcs []uintptr) string {

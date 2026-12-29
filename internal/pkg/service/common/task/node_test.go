@@ -282,7 +282,7 @@ task/123/my-receiver/my-export/some.task/%s
 		},
 		telemetry.WithSpanAttributeMapper(func(attr attribute.KeyValue) attribute.KeyValue {
 			switch attr.Key {
-			case "task_id", "lock", "created_at", "duration_sec", "finished_at":
+			case "task_id", "lock", "created_at", "duration_sec", "finished_at", "exception.stacktrace":
 				return attribute.String(string(attr.Key), "<dynamic>")
 			}
 			return attr
@@ -558,6 +558,7 @@ task/123/my-receiver/my-export/some.task/%s
 					{
 						Name: "exception",
 						Attributes: []attribute.KeyValue{
+							attribute.String("exception.stacktrace", "<dynamic>"),
 							attribute.String("exception.type", "*task.UserError"),
 							attribute.String("exception.message", "some error (1) - expected"),
 						},
@@ -592,6 +593,7 @@ task/123/my-receiver/my-export/some.task/%s
 					{
 						Name: "exception",
 						Attributes: []attribute.KeyValue{
+							attribute.String("exception.stacktrace", "<dynamic>"),
 							attribute.String("exception.type", "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors.InsufficientStorageError"),
 							attribute.String("exception.message", "no space right on device"),
 						},
@@ -601,7 +603,7 @@ task/123/my-receiver/my-export/some.task/%s
 		},
 		telemetry.WithSpanAttributeMapper(func(attr attribute.KeyValue) attribute.KeyValue {
 			switch attr.Key {
-			case "task_id", "lock", "created_at", "duration_sec", "finished_at":
+			case "task_id", "lock", "created_at", "duration_sec", "finished_at", "exception.stacktrace":
 				return attribute.String(string(attr.Key), "<dynamic>")
 			}
 			return attr
@@ -785,6 +787,7 @@ task/123/my-receiver/my-export/some.task/%s
 					{
 						Name: "exception",
 						Attributes: []attribute.KeyValue{
+							attribute.String("exception.stacktrace", "<dynamic>"),
 							attribute.String("exception.type", "context.deadlineExceededError"),
 							attribute.String("exception.message", "context deadline exceeded"),
 						},
@@ -794,7 +797,7 @@ task/123/my-receiver/my-export/some.task/%s
 		},
 		telemetry.WithSpanAttributeMapper(func(attr attribute.KeyValue) attribute.KeyValue {
 			switch attr.Key {
-			case "task_id", "lock", "created_at", "duration_sec", "finished_at":
+			case "task_id", "lock", "created_at", "duration_sec", "finished_at", "exception.stacktrace":
 				return attribute.String(string(attr.Key), "<dynamic>")
 			}
 			return attr
