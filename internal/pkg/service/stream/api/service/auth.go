@@ -30,10 +30,10 @@ func requiresStorageTokenExchange(method string) bool {
 	// programmatic token may be passed on as a bearer there.
 	case "AggregationSources",
 		"ApiRootIndex", "ApiVersionIndex", "HealthCheck",
-		"CreateSource", "UpdateSource", "ListSources", "ListDeletedSources",
-		"GetSource", "GetSourceSettings", "UpdateSourceSettings", "TestSource",
-		"SourceStatisticsClear", "RotateSourceSecret",
-		"ListSourceVersions", "SourceVersionDetail", "RollbackSourceVersion",
+		methodCreateSource, methodUpdateSource, "ListSources", "ListDeletedSources",
+		"GetSource", "GetSourceSettings", methodUpdateSourceSettings, "TestSource",
+		"SourceStatisticsClear", methodRotateSourceSecret,
+		"ListSourceVersions", "SourceVersionDetail", methodRollbackSourceVersion,
 		"GetSink", "GetSinkSettings", "ListSinks", "ListDeletedSinks",
 		"SinkStatisticsTotal", "SinkStatisticsFiles", "SinkStatisticsClear",
 		"ListSinkVersions", "SinkVersionDetail",
@@ -61,16 +61,35 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 	// project-scope builder is enabled: sink tasks persist a Storage token for
 	// background execution, so a bearer must never back a sink task.
 	var scopeOpts []dependencies.ProjectRequestScopeOption
-	if method, _ := ctx.Value(goa.MethodKey).(string); requiresStorageTokenExchange(method) {
+	method, _ := ctx.Value(goa.MethodKey).(string)
+	if requiresStorageTokenExchange(method) {
 		scopeOpts = append(scopeOpts, dependencies.ForceAuthBridgeExchange())
 	}
+	// With the check switched on a person who has custom roles only may manage sources. admit applies the rule of the
+	// master token then, once the token detail is known.
+	if pubReqScp.AuthzCheckEnabled() {
+		scopeOpts = append(scopeOpts, dependencies.AllowNonMasterToken())
+	}
 	prjReqScp, err := dependencies.NewProjectRequestScope(ctx, pubReqScp, tokenStr, scopeOpts...)
-	if err == nil {
-		ctx = context.WithValue(ctx, dependencies.ProjectRequestScopeCtxKey, prjReqScp)
-		ctx = context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, prjReqScp.KeboolaProjectAPI())
-	} else {
+	if err != nil {
 		return nil, err
 	}
+
+	token := prjReqScp.StorageAPIToken()
+	ctx = context.WithValue(ctx, dependencies.AuthzSubjectCtxKey, dependencies.AuthzSubject(
+		pubReqScp.Request(), token.ProjectID(), tokenStr, pubReqScp.AuthzTrustedProxies(),
+	))
+	if pubReqScp.AuthzCheckEnabled() {
+		granted, err := s.admit(ctx, pubReqScp, token, method)
+		if err != nil {
+			return nil, err
+		}
+		if granted {
+			ctx = context.WithValue(ctx, authorizedCtxKey{}, true)
+		}
+	}
+	ctx = context.WithValue(ctx, dependencies.ProjectRequestScopeCtxKey, prjReqScp)
+	ctx = context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, prjReqScp.KeboolaProjectAPI())
 
 	routerData := httptreemux.ContextData(ctx)
 	if routerData == nil {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"net/url"
 	"time"
 
@@ -63,7 +64,35 @@ type API struct {
 	// KubernetesTokenPath to be set either way. All 12 sink/source token-mutating endpoints
 	// always keep the auth-bridge exchange regardless of this flag, because sink tasks
 	// persist a Storage token for background execution.
-	BearerProjectScope bool `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; on by default, requires kubernetesTokenPath. All sink/source token-mutating endpoints always keep the exchange."`
+	BearerProjectScope bool       `configKey:"bearerProjectScope" configUsage:"Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; on by default, requires kubernetesTokenPath. All sink/source token-mutating endpoints always keep the exchange."`
+	AuthzCheck         AuthzCheck `configKey:"authzCheck"`
+}
+
+// AuthzCheck lets Connection decide who may manage streams, by the authorization stage of the project.
+type AuthzCheck struct {
+	Enabled           bool          `configKey:"enabled" configUsage:"Ask Connection who may manage streams in projects past the legacy authorization stage."`
+	Timeout           time.Duration `configKey:"timeout" configUsage:"Timeout of one attempt of a call whose answer decides."`
+	ShadowTimeout     time.Duration `configKey:"shadowTimeout" configUsage:"Timeout of a comparison for a project in the shadow stage."`
+	ShadowConcurrency int           `configKey:"shadowConcurrency" configUsage:"Number of comparisons which may run at once."`
+	TrustedProxies    []string      `configKey:"trustedProxies" configUsage:"Networks (CIDR) of the proxies in front of the API, the address of the user is read through them."`
+}
+
+// ProxyNetworks reads TrustedProxies. The error names every network which cannot be read.
+func (c AuthzCheck) ProxyNetworks() ([]netip.Prefix, error) {
+	errs := errors.NewMultiError()
+	networks := make([]netip.Prefix, 0, len(c.TrustedProxies))
+	for _, cidr := range c.TrustedProxies {
+		network, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			errs.Append(errors.Errorf("invalid trusted proxy network: %w", err))
+			continue
+		}
+		networks = append(networks, network)
+	}
+	if err := errs.ErrorOrNil(); err != nil {
+		return nil, err
+	}
+	return networks, nil
 }
 
 func New() Config {
@@ -81,6 +110,11 @@ func New() Config {
 			PublicURL:          &url.URL{Scheme: "http", Host: "localhost:8000"},
 			Task:               task.NewNodeConfig(),
 			BearerProjectScope: true,
+			AuthzCheck: AuthzCheck{
+				Timeout:           5 * time.Second,
+				ShadowTimeout:     2 * time.Second,
+				ShadowConcurrency: 32,
+			},
 		},
 		Distribution:           distribution.NewConfig(),
 		Source:                 source.NewConfig(),
@@ -104,6 +138,20 @@ func (c *API) Validate() error {
 	errs := errors.NewMultiError()
 	if c.PublicURL == nil || c.PublicURL.String() == "" {
 		errs.Append(errors.New("public address is not set"))
+	}
+	if c.AuthzCheck.Enabled {
+		if c.KubernetesTokenPath == "" {
+			errs.Append(errors.New("kubernetes token path must be set when the authorization check is enabled"))
+		}
+		if len(c.AuthzCheck.TrustedProxies) == 0 {
+			errs.Append(errors.New("trusted proxies must be set when the authorization check is enabled"))
+		}
+		if _, err := c.AuthzCheck.ProxyNetworks(); err != nil {
+			errs.Append(err)
+		}
+		if c.AuthzCheck.Timeout <= 0 || c.AuthzCheck.ShadowTimeout <= 0 || c.AuthzCheck.ShadowConcurrency <= 0 {
+			errs.Append(errors.New("timeouts and concurrency of the authorization check must be positive"))
+		}
 	}
 	return errs.ErrorOrNil()
 }

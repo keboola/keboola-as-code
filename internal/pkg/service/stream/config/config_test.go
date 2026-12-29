@@ -100,6 +100,17 @@ api:
     kubernetesTokenPath: ""
     # Use the bearer project-scope builder for programmatic tokens (kbc_at_*/kbc_pat_*) instead of the auth-bridge exchange; on by default, requires kubernetesTokenPath. All sink/source token-mutating endpoints always keep the exchange.
     bearerProjectScope: true
+    authzCheck:
+        # Ask Connection who may manage streams in projects past the legacy authorization stage.
+        enabled: false
+        # Timeout of one attempt of a call whose answer decides.
+        timeout: 5s
+        # Timeout of a comparison for a project in the shadow stage.
+        shadowTimeout: 2s
+        # Number of comparisons which may run at once.
+        shadowConcurrency: 32
+        # Networks (CIDR) of the proxies in front of the API, the address of the user is read through them.
+        trustedProxies: []
 distribution:
     # The maximum time to wait for creating a new session. Validation rules: required,minDuration=1s,maxDuration=1m
     grantTimeout: 5s

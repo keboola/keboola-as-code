@@ -28,6 +28,8 @@ type projectRequestScopeOptions struct {
 	// forceAuthBridgeExchange makes a programmatic token take the auth-bridge
 	// exchange even when the bearer project-scope builder is enabled.
 	forceAuthBridgeExchange bool
+	// allowNonMasterToken builds the scope for any valid token, the caller applies the rule of the master token.
+	allowNonMasterToken bool
 }
 
 // ForceAuthBridgeExchange forces the auth-bridge exchange for a programmatic token
@@ -38,6 +40,13 @@ type projectRequestScopeOptions struct {
 func ForceAuthBridgeExchange() ProjectRequestScopeOption {
 	return func(o *projectRequestScopeOptions) {
 		o.forceAuthBridgeExchange = true
+	}
+}
+
+// AllowNonMasterToken leaves the requirement of a master token to the caller.
+func AllowNonMasterToken() ProjectRequestScopeOption {
+	return func(o *projectRequestScopeOptions) {
+		o.allowNonMasterToken = true
 	}
 }
 
@@ -67,8 +76,17 @@ func NewProjectRequestScope(ctx context.Context, pubReqScp PublicRequestScope, t
 // condition below is false and the request falls through to the auth-bridge exchange,
 // which rejects the programmatic token as not configured (400) on every endpoint.
 func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, tokenStr string, opts ...ProjectRequestScopeOption) (dependencies.ProjectScope, error) {
+	options := projectRequestScopeOptions{}
+	for _, opt := range opts {
+		opt(&options)
+	}
+	var scopeOpts []dependencies.ProjectScopeOption
+	if options.allowNonMasterToken {
+		scopeOpts = append(scopeOpts, dependencies.WithoutMasterToken())
+	}
+
 	if !dependencies.IsProgrammaticToken(tokenStr) {
-		return dependencies.NewProjectDeps(ctx, pubReqScp, tokenStr)
+		return dependencies.NewProjectDeps(ctx, pubReqScp, tokenStr, scopeOpts...)
 	}
 
 	projectID, err := strconv.Atoi(middleware.ProjectIDFromHeader(ctx))
@@ -77,11 +95,6 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 			errors.Errorf("programmatic token request missing valid %s header", middleware.ProjectIDHeader),
 			http.StatusBadRequest,
 		)
-	}
-
-	options := projectRequestScopeOptions{}
-	for _, opt := range opts {
-		opt(&options)
 	}
 
 	// The bearer project-scope builder (on by default): verify the bearer via
@@ -93,7 +106,7 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 	// an empty path falls through to the exchange, which rejects the token as
 	// not configured (400) there.
 	if pubReqScp.BearerProjectScope() && !options.forceAuthBridgeExchange && pubReqScp.KubernetesTokenPath() != "" {
-		prjScp, err := dependencies.NewProjectDepsFromBearer(ctx, pubReqScp, tokenStr, projectID)
+		prjScp, err := dependencies.NewProjectDepsFromBearer(ctx, pubReqScp, tokenStr, projectID, scopeOpts...)
 		if err != nil {
 			// Wrap the failure with the mapped status, so HTTPCodeFrom returns the
 			// intended 401/403/429/502 instead of the default 500. Context errors are
@@ -111,7 +124,7 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 	// Pass the scope's exchanger HTTP client through (set by tests via
 	// dependencies.WithExchangerHTTPClient), so resolver calls use that client
 	// instead of the SDK's http.DefaultClient fallback — no global transport swap.
-	var exchangeOpts []dependencies.ProjectScopeOption
+	exchangeOpts := scopeOpts
 	if client := pubReqScp.ExchangerHTTPClient(); client != nil {
 		exchangeOpts = append(exchangeOpts, dependencies.WithExchangerHTTPClient(client))
 	}
