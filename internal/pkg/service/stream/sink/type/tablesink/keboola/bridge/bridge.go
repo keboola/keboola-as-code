@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dgraph-io/ristretto/v2"
@@ -63,6 +64,9 @@ type Bridge struct {
 
 	getBucketOnce    *singleflight.Group
 	createBucketOnce *singleflight.Group
+
+	// lastRetried is the key of the removal record which a retry pass tried last.
+	lastRetried atomic.Pointer[string]
 }
 
 type jobData struct {

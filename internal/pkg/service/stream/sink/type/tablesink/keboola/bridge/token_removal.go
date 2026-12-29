@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/keboola/go-cloud-encrypt/pkg/cloudencrypt"
@@ -30,6 +31,12 @@ const TokenRemovalGroup = "sink.token.removal" // nolint: gosec // a group name,
 
 type tokenRemovalDistribution interface {
 	IsOwner(key string) (bool, error)
+}
+
+// removalRecord is a kept record with its etcd key, which gives the order of a pass.
+type removalRecord struct {
+	key   string
+	token keboolasink.Token
 }
 
 // deleteTokenByItself deletes the token with its own secret, so it does not depend on the rights of any caller.
@@ -192,7 +199,7 @@ func (b *Bridge) dropTokenRemoval(ctx context.Context, record keboolasink.Token)
 // RetryTokenRemovals repeats the deletion of every token whose record is kept.
 // Passes of more nodes may overlap, a token which is already gone counts as deleted.
 func (b *Bridge) RetryTokenRemovals(ctx context.Context) error {
-	var records []keboolasink.Token
+	var records []removalRecord
 	err := b.schema.TokenRemoval().GetAllRaw(b.client).Do(ctx).ForEach(func(kv *op.KeyValue, _ *iterator.Header) error {
 		record, err := b.schema.TokenRemoval().Decode(ctx, kv)
 		if err != nil || !isRemovable(record) {
@@ -201,18 +208,29 @@ func (b *Bridge) RetryTokenRemovals(ctx context.Context) error {
 			return nil //nolint:nilerr // the other records are read anyway
 		}
 
-		records = append(records, record)
+		records = append(records, removalRecord{key: string(kv.Key), token: record})
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 
+	// A pass may end before it reaches every record, so it starts after the last one tried.
+	// Otherwise records which get no answer would keep the later ones from being tried.
+	if last := b.lastRetried.Load(); last != nil {
+		if next := slices.IndexFunc(records, func(r removalRecord) bool { return r.key > *last }); next > 0 {
+			records = slices.Concat(records[next:], records[:next])
+		}
+	}
+
 	for _, record := range records {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		b.removeRecorded(ctx, record, "token")
+		// A copy, the pointer must not keep the whole record with its token.
+		last := record.key
+		b.lastRetried.Store(&last)
+		b.removeRecorded(ctx, record.token, "token")
 	}
 
 	return nil
