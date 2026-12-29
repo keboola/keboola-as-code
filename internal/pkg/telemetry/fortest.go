@@ -77,7 +77,7 @@ type forTest struct {
 	metricFilters  []TestMetricFilter
 }
 
-// WithSpanAttributeMapper set a mapping function for span attributes.
+// WithSpanAttributeMapper set a mapping function for attributes of the spans and of their events.
 func WithSpanAttributeMapper(v TestAttributeMapper) TestSpanOption {
 	return func(cnf *assertSpanConfig) {
 		cnf.attributeMapper = v
@@ -379,6 +379,11 @@ func cleanAndSortSpans(spans tracetest.SpanStubs, opts ...TestSpanOption) {
 		for j := range s.Events {
 			event := &s.Events[j]
 			event.Time = time.Time{}
+			for k, attr := range event.Attributes {
+				if cnf.attributeMapper != nil {
+					event.Attributes[k] = cnf.attributeMapper(attr)
+				}
+			}
 		}
 		for k, attr := range s.Attributes {
 			if cnf.attributeMapper != nil {

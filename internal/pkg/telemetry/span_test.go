@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,19 +34,34 @@ func (emptyTraceError) Error() string { return "no trace" }
 
 func (emptyTraceError) StackTrace() []uintptr { return nil }
 
-func TestSpan_End_EmptyStackTraceIsNotRecorded(t *testing.T) {
+type plainError struct{}
+
+func (plainError) Error() string { return "no trace" }
+
+func TestSpan_End_ErrorWithoutStackGetsStackOfEndCall(t *testing.T) {
 	t.Parallel()
 
-	exporter := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
-	_, otelSpan := tp.Tracer("test").Start(t.Context(), "span")
+	for name, err := range map[string]error{"empty stack": emptyTraceError{}, "no stack": plainError{}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	var err error = emptyTraceError{}
-	(&span{span: otelSpan}).End(&err)
+			exporter := tracetest.NewInMemoryExporter()
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+			_, otelSpan := tp.Tracer("test").Start(t.Context(), "span")
 
-	attrs := exceptionAttrs(t, exporter)
-	assert.Equal(t, "no trace", attrs["exception.message"])
-	assert.NotContains(t, attrs, "exception.stacktrace")
+			failingOperation(&span{span: otelSpan}, err)
+
+			attrs := exceptionAttrs(t, exporter)
+			assert.Equal(t, "no trace", attrs["exception.message"])
+			firstFrame, _, _ := strings.Cut(attrs["exception.stacktrace"], "\n")
+			assert.True(t, strings.HasSuffix(firstFrame, "telemetry.failingOperation"), firstFrame)
+		})
+	}
+}
+
+//go:noinline
+func failingOperation(s Span, err error) {
+	defer s.End(&err)
 }
 
 func exceptionAttrs(t *testing.T, exporter *tracetest.InMemoryExporter) map[string]string {
