@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
@@ -23,6 +24,7 @@ type zapLogger struct {
 	core       zapcore.Core
 	attributes []attribute.KeyValue
 	component  string
+	traceIDs   bool
 }
 
 func newLoggerFromZapCore(core zapcore.Core) *zapLogger {
@@ -40,6 +42,7 @@ func (l *zapLogger) With(attrs ...attribute.KeyValue) Logger {
 	clone.attributes = append(clone.attributes, l.attributes...)
 	clone.attributes = append(clone.attributes, attrs...)
 	clone.component = l.component
+	clone.traceIDs = l.traceIDs
 
 	return clone
 }
@@ -172,6 +175,9 @@ func (l *zapLogger) fields(ctx context.Context) []zap.Field {
 	fields := ctxattr.ZapFields(ctx)
 	if l.component != "" {
 		fields = append(fields, zap.String(ComponentKey, l.component))
+	}
+	if spanCtx := trace.SpanContextFromContext(ctx); l.traceIDs && spanCtx.IsValid() {
+		fields = append(fields[:len(fields):len(fields)], zap.String("trace_id", spanCtx.TraceID().String()), zap.String("span_id", spanCtx.SpanID().String()))
 	}
 	return fields
 }

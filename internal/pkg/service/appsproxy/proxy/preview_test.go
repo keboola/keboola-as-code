@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/jonboulle/clockwork"
+	kbotel "github.com/keboola/go-opentelemetry"
 	"github.com/oauth2-proxy/mockoidc"
 	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/logger"
 	"github.com/redis/go-redis/v9"
@@ -37,6 +38,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/apphandler/authproxy/preview/session"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/appsproxy/proxy/testutil"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
@@ -73,6 +75,13 @@ type envMutator = func(cfg *config.Config, jwks *previewtest.JWKSServer)
 
 func startPreviewEnv(t *testing.T, mutate ...envMutator) *previewEnv {
 	t.Helper()
+	return startPreviewEnvWithTelemetry(t, nil, mutate...)
+}
+
+// startPreviewEnvWithTelemetry makes the spans of the app with the given telemetry, see teltest.NewRecorder.
+// The default are the spans of telemetry.ForTest, and the server spans are not among them.
+func startPreviewEnvWithTelemetry(t *testing.T, tel *kbotel.Telemetry, mutate ...envMutator) *previewEnv {
+	t.Helper()
 	ctx := t.Context()
 	mr, sessionStore := proxyDependencies.NewTestSessionStore(t)
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 9, 27, 10, 0, 0, 0, time.UTC))
@@ -104,9 +113,12 @@ func startPreviewEnv(t *testing.T, mutate ...envMutator) *previewEnv {
 		m(&cfg, jwks)
 	}
 
+	mockedOpts := []dependencies.MockedOption{dependencies.WithRealHTTPClient(), dependencies.WithClock(clock)}
+	if tel != nil {
+		mockedOpts = append(mockedOpts, dependencies.WithTelemetry(telemetry.NewForTestWithTracerProvider(t, tel.TracerProvider())))
+	}
 	d, mocked := proxyDependencies.NewMockedServiceScopeWithSessionStore(
-		t, ctx, cfg, sessionStore, makeDefaultK8sObjects(apps, appURL.String()),
-		dependencies.WithRealHTTPClient(), dependencies.WithClock(clock),
+		t, ctx, cfg, sessionStore, makeDefaultK8sObjects(apps, appURL.String()), mockedOpts...,
 	)
 	t.Cleanup(func() {
 		d.Process().Shutdown(context.WithoutCancel(ctx), errors.New("bye bye"))

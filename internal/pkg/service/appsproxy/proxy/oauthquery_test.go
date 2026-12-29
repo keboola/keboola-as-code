@@ -1,7 +1,6 @@
 package proxy_test
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -9,37 +8,55 @@ import (
 	"testing"
 	"time"
 
+	kbotel "github.com/keboola/go-opentelemetry"
+	"github.com/keboola/go-opentelemetry/teltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
 )
 
-// serverSpans returns the printed spans once they contain marker, which is set when a server span ends.
-func (e *previewEnv) serverSpans(marker string) string {
-	e.t.Helper()
+// startTracedRefreshEnv starts the env with the spans of the app in the recorder. The recorder sets the global
+// providers, so the tests that use it must not run in parallel.
+func startTracedRefreshEnv(t *testing.T) (*previewEnv, *teltest.Recorder) {
+	t.Helper()
+	tel, recorder := teltest.NewRecorder(t, kbotel.WithSpanProcessor(telemetry.NewContextAttributesProcessor()))
+	env := startPreviewEnvWithTelemetry(t, tel, withAppUserTokenKeys(appTokenSigningKeys(t, "k1"), "k1"))
+	env.withOIDCWorkspace()
+	env.syncClock()
+	return env, recorder
+}
+
+// exportedSpans returns all strings of the spans once they contain marker.
+func exportedSpans(t *testing.T, recorder *teltest.Recorder, marker string) string {
+	t.Helper()
 	var spans string
-	require.Eventually(e.t, func() bool {
-		spans = fmt.Sprintf("%+v", e.mocked.TestTelemetry().Spans(e.t))
+	require.Eventually(t, func() bool {
+		var b strings.Builder
+		for _, span := range recorder.Spans() {
+			b.WriteString(strings.Join(spanStrings(span), "\n"))
+			b.WriteString("\n")
+		}
+		spans = b.String()
 		return strings.Contains(spans, marker)
 	}, 5*time.Second, 10*time.Millisecond)
 	return spans
 }
 
-func TestOAuthCallbackQueryNotInSpans(t *testing.T) {
-	t.Parallel()
-	env := startRefreshEnv(t)
+func TestOAuthCallbackQueryNotInSpans(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	env, recorder := startTracedRefreshEnv(t)
 
 	const code, state = "oauth-code-value-1f3a", "oauth-state-value-9c7d"
 	env.get(oidcHost, "/_proxy/callback?code="+code+"&state="+state+"&foo=visible", nil, nil)
 
-	spans := env.serverSpans("Name:http.server.request")
+	spans := exportedSpans(t, recorder, "foo=visible")
 	assert.NotContains(t, spans, code)
 	assert.NotContains(t, spans, state)
 	assert.Contains(t, spans, "foo=visible")
 }
 
-func TestOAuthRedirectStateNotInSpans(t *testing.T) {
-	t.Parallel()
-	env := startRefreshEnv(t)
+func TestOAuthRedirectStateNotInSpans(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	env, recorder := startTracedRefreshEnv(t)
 
 	resp := env.get(oidcHost, "/", nil, nil)
 	require.Equal(t, http.StatusFound, resp.StatusCode)
@@ -48,14 +65,12 @@ func TestOAuthRedirectStateNotInSpans(t *testing.T) {
 	require.NotEmpty(t, location.Query().Get("state"))
 	state := regexp.MustCompile(`[?&]state=([^&]+)`).FindStringSubmatch(resp.Header.Get("Location"))[1]
 
-	spans := env.serverSpans("Name:http.server.request")
+	spans := exportedSpans(t, recorder, "http.response.header.location")
 	assert.NotContains(t, spans, state)
-	assert.Contains(t, spans, "client_id="+location.Query().Get("client_id"), "other Location query values are still recorded")
 }
 
-func TestOAuthCallbackRefererNotInSpans(t *testing.T) {
-	t.Parallel()
-	env := startRefreshEnv(t)
+func TestOAuthCallbackRefererNotInSpans(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	env, recorder := startTracedRefreshEnv(t)
 
 	const code, state = "oauth-code-value-1f3a", "oauth-state-value-9c7d"
 	callback := "/_proxy/callback?code=" + code + "&state=" + state + "&foo=visible"
@@ -65,10 +80,10 @@ func TestOAuthCallbackRefererNotInSpans(t *testing.T) {
 	// A browser sends the page URL as Referer when the error page loads its same-origin assets.
 	env.get(oidcHost, "/_proxy/assets/styles.css", nil, map[string]string{"Referer": "https://" + oidcHost + callback})
 
-	spans := env.serverSpans("http.header.referer")
+	spans := exportedSpans(t, recorder, "styles.css")
 	assert.NotContains(t, spans, code)
 	assert.NotContains(t, spans, state)
-	assert.Contains(t, spans, "foo=visible", "other Referer query values are still recorded")
+	assert.NotContains(t, spans, "http.header.referer", "the Referer header is not on the allowlist")
 }
 
 func TestOAuthCallbackQueryNotInAccessLog(t *testing.T) {
@@ -105,31 +120,29 @@ func secretQuery() string {
 	return q.String()
 }
 
-func TestSecretQueryNotInServerSpans(t *testing.T) {
-	t.Parallel()
-	env := startRefreshEnv(t)
+func TestSecretQueryNotInServerSpans(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	env, recorder := startTracedRefreshEnv(t)
 
 	env.get(oidcHost, "/_proxy/assets/styles.css?"+secretQuery(), nil, nil)
 
-	spans := env.serverSpans("Name:http.server.request")
+	spans := exportedSpans(t, recorder, "foo=visible")
 	for key, value := range secretQueryValues {
 		assert.NotContains(t, spans, value, key)
 	}
 	assert.Contains(t, spans, "foo=visible", "other query values are still recorded")
 }
 
-func TestSecretQueryNotInRefererSpans(t *testing.T) {
-	t.Parallel()
-	env := startRefreshEnv(t)
+func TestSecretQueryNotInRefererSpans(t *testing.T) { //nolint:paralleltest // the recorder sets the global providers
+	env, recorder := startTracedRefreshEnv(t)
 
 	page := "https://" + oidcHost + "/page?" + secretQuery()
 	env.get(oidcHost, "/_proxy/assets/styles.css", nil, map[string]string{"Referer": page})
 
-	spans := env.serverSpans("http.header.referer")
+	spans := exportedSpans(t, recorder, "styles.css")
 	for key, value := range secretQueryValues {
 		assert.NotContains(t, spans, value, key)
 	}
-	assert.Contains(t, spans, "foo=visible", "other Referer query values are still recorded")
+	assert.NotContains(t, spans, "http.header.referer", "the Referer header is not on the allowlist")
 }
 
 func TestSecretQueryNotInAccessLog(t *testing.T) {

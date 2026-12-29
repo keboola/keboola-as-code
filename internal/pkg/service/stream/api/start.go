@@ -44,7 +44,6 @@ func NewServer(ctx context.Context, d dependencies.APIScope, cfg config.Config) 
 		ExceptionIDPrefix: ExceptionIDPrefix,
 		MiddlewareOptions: []middleware.Option{
 			middleware.WithRedactedRouteParam("secret"),
-			middleware.WithRedactedQueryParam(middleware.SecretQueryParams()...),
 			middleware.WithRedactedHeader(StorageTokenHeader),
 			middleware.WithPropagators(propagation.TraceContext{}),
 			// Ignore health checks

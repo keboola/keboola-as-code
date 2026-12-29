@@ -62,7 +62,6 @@ services:
       # Disable DataDog integration
       - TEMPLATES_DATADOG_ENABLED=false
       - STREAM_DATADOG_ENABLED=false
-      - APPS_PROXY_DATADOG_ENABLED=false
       - DD_AGENT_HOST=datadog
       # Etcd for unit tests
       - UNIT_ETCD_ENABLED=true

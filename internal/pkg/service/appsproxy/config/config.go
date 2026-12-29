@@ -7,7 +7,6 @@ import (
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola/management"
 
-	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/datadog"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/metric/prometheus"
 	"github.com/keboola/keboola-as-code/internal/pkg/telemetry/pprof"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
@@ -20,7 +19,6 @@ type Config struct {
 	DebugLog         bool              `configKey:"debugLog" configUsage:"Enable debug log level."`
 	DebugHTTPClient  bool              `configKey:"debugHTTPClient" configUsage:"Log HTTP client requests and responses as debug messages."`
 	PProf            pprof.Config      `configKey:"pprof"`
-	Datadog          datadog.Config    `configKey:"datadog"`
 	Metrics          prometheus.Config `configKey:"metrics"`
 	API              API               `configKey:"api"`
 	CookieSecretSalt string            `configKey:"cookieSecretSalt" configUsage:"Cookie secret needed by OAuth 2 Proxy." validate:"required" sensitive:"true"`
@@ -163,7 +161,6 @@ func New() Config {
 		DebugLog:        false,
 		DebugHTTPClient: false,
 		PProf:           pprof.NewConfig(),
-		Datadog:         datadog.NewConfig(),
 		Metrics:         prometheus.NewConfig(),
 		Upstream: Upstream{
 			//  must always be less than the timeout configured on the LB

@@ -5,9 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-
-	"github.com/keboola/keboola-as-code/internal/pkg/telemetry"
+	"github.com/keboola/go-opentelemetry/telhttp"
 )
 
 // TLSHandshakeTimeout specifies the default timeout of TLS handshake.
@@ -28,12 +26,8 @@ const HTTP2PingTimeout = 2 * time.Second
 // HTTP2WriteByteTimeout is the timeout after which the connection will be closed no data can be written to it.
 const HTTP2WriteByteTimeout = 15 * time.Second
 
-type dependencies interface {
-	Telemetry() telemetry.Telemetry
-}
-
 // New creates new http transport intended to be used with NewSingleHostReverseProxy.
-func New(d dependencies, responseHeaderTimeout time.Duration) (http.RoundTripper, error) {
+func New(responseHeaderTimeout time.Duration) (http.RoundTripper, error) {
 	dialer := newDialer()
 
 	httpTransport := &http.Transport{
@@ -54,9 +48,5 @@ func New(d dependencies, responseHeaderTimeout time.Duration) (http.RoundTripper
 	}
 
 	// Wrap the transport with telemetry
-	return otelhttp.NewTransport(
-		httpTransport,
-		otelhttp.WithTracerProvider(d.Telemetry().TracerProvider()),
-		otelhttp.WithMeterProvider(d.Telemetry().MeterProvider()),
-	), nil
+	return telhttp.Transport(httpTransport), nil
 }

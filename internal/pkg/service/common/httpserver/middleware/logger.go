@@ -2,9 +2,9 @@ package middleware
 
 import (
 	"net/http"
-	"net/url"
 	"time"
 
+	telemetry "github.com/keboola/go-opentelemetry"
 	"go.opentelemetry.io/otel/attribute"
 	goaHttpMiddleware "goa.design/goa/v3/http/middleware"
 
@@ -37,16 +37,7 @@ func Logger(baseLogger log.Logger, cfg Config) Middleware {
 					attribute.String("http.client.ip", log.Sanitize(ip.From(req).String())),
 					attribute.String("http.client.agent", userAgent),
 				).
-				Infof(req.Context(), "req %d %s", rw.StatusCode, log.Sanitize(redactedRequestURL(req.URL, &cfg)))
+				Infof(req.Context(), "req %d %s", rw.StatusCode, log.Sanitize(telemetry.RedactURL(req.URL.String())))
 		})
 	}
-}
-
-func redactedRequestURL(u *url.URL, cfg *Config) string {
-	if len(cfg.redactedQueryParams) == 0 {
-		return u.String()
-	}
-	masked := *u
-	masked.RawQuery = redactQueryPairs(u.RawQuery, cfg)
-	return masked.String()
 }
