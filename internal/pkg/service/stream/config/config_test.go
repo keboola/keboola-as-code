@@ -156,6 +156,10 @@ sink:
                 timeout: 30s
                 # A minted token is replaced this long before it expires; longer than the longest upload or load. Validation rules: required
                 refreshBefore: 1h0m0s
+                # How often the leftovers of the authority records of sinks are cleaned up. Validation rules: required
+                cleanupInterval: 10m0s
+                # A record which no sink names is revoked after this age; longer than the longest task of a sink. Validation rules: required
+                orphanAge: 1h0m0s
 storage:
     # Mounted volumes path, each volume is in "{type}/{label}" subdir. Validation rules: required
     volumesPath: ""

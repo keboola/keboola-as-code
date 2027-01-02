@@ -157,6 +157,14 @@ func (b *Bridge) createRecord(
 	if err != nil && !records.IsRefused(err) && ctx.Err() == nil {
 		created, err = b.records.client.Create(ctx, request, person.Proof)
 	}
+	// Records which a crash left behind count against the limit, so they go before it is reported.
+	if records.IsLimitReached(err) {
+		owns := func(projectID keboola.ProjectID) (bool, error) { return projectID == sink.ProjectID, nil }
+		if err := b.revokeOrphans(ctx, owns); err != nil {
+			b.logger.Warnf(ctx, "cannot clean up the records of sinks: %s", err)
+		}
+		created, err = b.records.client.Create(ctx, request, person.Proof)
+	}
 	if err != nil {
 		return keboolasink.SinkRecord{}, errors.Errorf(`cannot create the authority record of sink "%s": %w`, sink.SinkKey, err)
 	}

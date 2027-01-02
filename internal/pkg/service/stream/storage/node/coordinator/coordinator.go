@@ -12,6 +12,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/node/coordinator/filerotation"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/node/coordinator/jobcleanup"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/node/coordinator/metacleanup"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/node/coordinator/recordcleanup"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/node/coordinator/slicerotation"
 )
 
@@ -41,6 +42,10 @@ func Start(ctx context.Context, d dependencies.CoordinatorScope, cfg config.Conf
 	}
 
 	if err := jobcleanup.Start(d, cfg.Storage.JobCleanup); err != nil {
+		return err
+	}
+
+	if err := recordcleanup.Start(d, cfg.Sink.Table.Keboola.Records); err != nil {
 		return err
 	}
 

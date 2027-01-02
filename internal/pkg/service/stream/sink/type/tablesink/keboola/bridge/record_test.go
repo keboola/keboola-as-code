@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/etcd/client/v3/concurrency"
@@ -38,6 +39,16 @@ type fakeRecords struct {
 	failRevoke bool
 	retired    []string
 	retireErr  error
+	listed     []records.Record
+}
+
+func (f *fakeRecords) ListAll(_ context.Context, afterID, _ int) ([]records.Record, error) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	if afterID > 0 {
+		return nil, nil
+	}
+	return f.listed, nil
 }
 
 func (f *fakeRecords) RetireOldToken(_ context.Context, _ int, sourceID, sinkID, oldToken string) error {
@@ -232,4 +243,21 @@ func TestBridge_SinkRecordLifecycle(t *testing.T) {
 	assert.True(t, record().Ended)
 	assert.True(t, toEnd(2))
 	assert.Equal(t, 0, transport.GetCallCountInfo()[http.MethodDelete+" =~/v2/storage/tokens/[0-9]+$"])
+
+	// The clean-up ends what was left: the failed revoke, and an old record which no sink names. A young one and one of
+	// another origin stay.
+	connection.failRevoke, connection.retireErr = false, nil
+	connection.revoked = nil
+	old, young := clk.Now().Add(-2*time.Hour).Format(time.RFC3339), clk.Now().Format(time.RFC3339)
+	connection.listed = []records.Record{
+		{ID: 2, ProjectID: 123, Origin: "stream-sink", Created: old},
+		{ID: 50, ProjectID: 123, Origin: "stream-sink", Created: old},
+		{ID: 51, ProjectID: 123, Origin: "stream-sink", Created: young},
+		{ID: 52, ProjectID: 123, Origin: "holder-api", Created: old},
+	}
+	everything := func(keboola.ProjectID) (bool, error) { return true, nil }
+	require.NoError(t, sinks.CleanSinkRecords(ctx, everything))
+	assert.Equal(t, []int{2, 50}, connection.revoked)
+	assert.False(t, toEnd(2))
+	assert.Equal(t, []string{"my-source/other:my-token"}, connection.retired)
 }

@@ -123,6 +123,12 @@ func hasReason(err error, reason string) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden && apiErr.Reason == reason
 }
 
+// IsLimitReached reports a create refused because the project has as many records of sinks as it may.
+func IsLimitReached(err error) bool {
+	var apiErr *Error
+	return errors.As(err, &apiErr) && apiErr.Code == "manage.authorityRecord.limitExceeded"
+}
+
 // NewClient returns a client of the Connection at connectionURL which signs with the token in tokenPath.
 func NewClient(connectionURL, tokenPath string, timeout time.Duration) (*Client, error) {
 	if tokenPath == "" {

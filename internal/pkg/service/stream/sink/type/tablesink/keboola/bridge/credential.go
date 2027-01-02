@@ -29,6 +29,7 @@ type recordClient interface {
 	Create(ctx context.Context, request records.CreateRequest, proof records.Proof) (records.Record, error)
 	Revoke(ctx context.Context, recordID int) error
 	RetireOldToken(ctx context.Context, projectID int, sourceID, sinkID, oldToken string) error
+	ListAll(ctx context.Context, afterID, limit int) ([]records.Record, error)
 }
 
 func newSinkRecords(d dependencies, config keboolasink.RecordsConfig) (*sinkRecords, error) {
