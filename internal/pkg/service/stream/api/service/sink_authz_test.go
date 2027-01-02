@@ -15,11 +15,13 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	etcd "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/rollback"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/task"
+	aggregationRepo "github.com/keboola/keboola-as-code/internal/pkg/service/stream/aggregation/repository"
 	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/mapper"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
@@ -36,6 +38,8 @@ type checkingConnection struct {
 	lock    sync.Mutex
 	asked   []string
 	records int
+	// onCheck runs after a check which passed.
+	onCheck func(records.Operation)
 }
 
 func (c *checkingConnection) ask(what string, tableIDs ...string) error {
@@ -59,7 +63,11 @@ func (c *checkingConnection) taken() []string {
 func (c *checkingConnection) Check(
 	_ context.Context, _, _ int, tableIDs []string, operation records.Operation, _ records.Proof,
 ) error {
-	return c.ask("check"+string(operation), tableIDs...)
+	err := c.ask("check"+string(operation), tableIDs...)
+	if err == nil && c.onCheck != nil {
+		c.onCheck(operation)
+	}
+	return err
 }
 
 func (c *checkingConnection) Create(_ context.Context, request records.CreateRequest, _ records.Proof) (records.Record, error) {
@@ -88,6 +96,22 @@ func (c *checkingConnection) Mint(_ context.Context, _, recordID int) (records.T
 
 // sourceWithSinks is sinkScope where a list reads it.
 type sourceWithSinks struct{ sinkScope }
+
+// branchWithSinks is sinkScope where the aggregation of a branch reads it.
+type branchWithSinks struct {
+	sinkScope
+	aggregation *aggregationRepo.Repository
+}
+
+func (s branchWithSinks) AggregationRepository() *aggregationRepo.Repository { return s.aggregation }
+
+// testedSource is sinkScope where the test of a source reads it.
+type testedSource struct {
+	sinkScope
+	request *http.Request
+}
+
+func (s testedSource) Request() *http.Request { return s.request }
 
 // A person with custom roles only is asked about at Connection for every write of a sink, about the table it writes
 // into too, and reads the sinks of the buckets their own Storage API lists. Nobody else is asked about.
@@ -230,6 +254,59 @@ func TestSinks_CustomRoles(t *testing.T) {
 	assert.Equal(t, 1, list.Page.TotalCount)
 	_, err = svc.GetSink(ctx, sinkScope{taskScope: source, sink: foreign}, &api.GetSinkPayload{})
 	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
+
+	// So do the settings, the aggregation of the branch and the test of the source.
+	_, err = svc.GetSinkSettings(ctx, sinkScope{taskScope: source, sink: foreign}, &api.GetSinkSettingsPayload{})
+	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
+	aggregated, err := svc.AggregationSources(
+		ctx, branchWithSinks{sinkScope: d, aggregation: project.AggregationRepository()}, &api.AggregationSourcesPayload{Limit: 100},
+	)
+	require.NoError(t, err)
+	require.Len(t, aggregated.Sources, 1)
+	require.Len(t, aggregated.Sources[0].Sinks, 1)
+	assert.Equal(t, sinkKey.SinkID, aggregated.Sources[0].Sinks[0].SinkID)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "/test", strings.NewReader(`{"a":1}`))
+	require.NoError(t, err)
+	tested, err := svc.TestSource(ctx, testedSource{sinkScope: d, request: request}, &api.TestSourcePayload{}, nil)
+	require.NoError(t, err)
+	require.Len(t, tested.Tables, 1)
+	assert.Equal(t, sinkKey.SinkID, tested.Tables[0].SinkID)
+
+	// The statistics of a sink are cleared, and an older version of it restored, only after the sink as it is passes.
+	connection.taken()
+	err = svc.SinkStatisticsClear(ctx, sinkScope{taskScope: source, sink: foreign}, &api.SinkStatisticsClearPayload{})
+	require.ErrorAs(t, err, &svcerrors.ForbiddenError{})
+	assert.Equal(t, []string{"check in.c-foreign.clicks"}, connection.taken())
+	moved := newSink("moved", "in.c-own.clicks")
+	require.NoError(t, sinks.Update(moved, now(), by, "move", func(s definition.Sink) (definition.Sink, error) {
+		s.Table.Keboola.TableID = keboola.MustParseTableID("in.c-foreign.clicks")
+		return s, nil
+	}).Do(apiContext()).Err())
+	connection.taken()
+	rollbackOfMoved := sinkScope{taskScope: source, sink: moved}
+	assert.Contains(t,
+		outcome(svc.RollbackSinkVersion(ctx, rollbackOfMoved, &api.RollbackSinkVersionPayload{VersionNumber: 1})),
+		"not allowed to manage this sink",
+	)
+	assert.Equal(t, []string{"check in.c-foreign.clicks"}, connection.taken())
+
+	// A delete which lost the lock of the sinks writes nothing.
+	connection.onCheck = func(operation records.Operation) {
+		if operation != records.OperationDelete {
+			return
+		}
+		keys, err := mock.TestEtcdClient().Get(t.Context(), "", etcd.WithPrefix(), etcd.WithKeysOnly())
+		assert.NoError(t, err)
+		for _, kv := range keys.Kvs {
+			if strings.Contains(string(kv.Key), sinksLockName(sourceKey)) {
+				_, err = mock.TestEtcdClient().Delete(t.Context(), string(kv.Key))
+				assert.NoError(t, err)
+			}
+		}
+	}
+	assert.NotEmpty(t, outcome(svc.DeleteSink(ctx, d, &api.DeleteSinkPayload{})))
+	stored()
+	connection.onCheck = nil
 
 	// A person with a built-in role is never asked about, also for a sink which runs on a record.
 	connection.taken()
