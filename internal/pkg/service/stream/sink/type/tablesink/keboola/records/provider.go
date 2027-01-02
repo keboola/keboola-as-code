@@ -2,10 +2,12 @@ package records
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"golang.org/x/sync/singleflight"
 )
 
 // Provider hands out the token of a record. A token is kept in memory only, until it comes close to its expiry.
@@ -20,6 +22,10 @@ type Provider struct {
 	successors map[string]held
 	// final are tokens after which no other is minted on a refusal, so that refusals cannot loop, by their expiry.
 	final map[string]time.Time
+
+	// mints and renewals join the callers which need the same mint of one record.
+	mints    singleflight.Group
+	renewals singleflight.Group
 }
 
 type held struct {
@@ -45,22 +51,27 @@ func (p *Provider) Token(ctx context.Context, projectID, recordID int) (Token, e
 		return token, nil
 	}
 
-	// Concurrent calls may mint twice, Connection answers both with the same live token.
-	token, err := p.client.Mint(ctx, projectID, recordID)
-	if err != nil {
-		return Token{}, err
-	}
+	return join(ctx, &p.mints, recordID, func(ctx context.Context) (Token, error) {
+		// A mint which has just ended may have done the work.
+		if token, ok := p.kept(recordID); ok {
+			return token, nil
+		}
+		token, err := p.client.Mint(ctx, projectID, recordID)
+		if err != nil {
+			return Token{}, err
+		}
 
-	p.lock.Lock()
-	defer p.lock.Unlock()
-	p.tokens[recordID] = held{Token: token, projectID: projectID}
-	return token, nil
+		p.lock.Lock()
+		defer p.lock.Unlock()
+		p.tokens[recordID] = held{Token: token, projectID: projectID}
+		return token, nil
+	})
 }
 
 // Renew returns the token to use instead of a refused one: a new one of the same record, minted once. It answers false
 // when there is none: the refused token is not one of the provider, its successor was refused too, or the mint fails.
 func (p *Provider) Renew(ctx context.Context, refused string) (string, bool) {
-	recordID, projectID, successor, found := p.holder(refused)
+	recordID, _, successor, found := p.holder(refused)
 	if successor != "" {
 		return successor, true
 	}
@@ -68,9 +79,23 @@ func (p *Provider) Renew(ctx context.Context, refused string) (string, bool) {
 		return "", false
 	}
 
+	token, err := join(ctx, &p.renewals, recordID, func(ctx context.Context) (string, error) {
+		return p.renew(ctx, refused), nil
+	})
+	return token, err == nil && token != ""
+}
+
+// renew mints the successor of a refused token, empty when there is none.
+func (p *Provider) renew(ctx context.Context, refused string) string {
+	// A renewal which has just ended may have done the work.
+	recordID, projectID, successor, found := p.holder(refused)
+	if successor != "" || !found {
+		return successor
+	}
+
 	token, err := p.client.Mint(ctx, projectID, recordID)
 	if err != nil {
-		return "", false
+		return ""
 	}
 
 	p.lock.Lock()
@@ -80,11 +105,31 @@ func (p *Provider) Renew(ctx context.Context, refused string) (string, bool) {
 	if token.Token == refused {
 		// Nothing else to hand out now: the next operation asks Connection again.
 		delete(p.tokens, recordID)
-		return "", false
+		return ""
 	}
 	p.tokens[recordID] = held{Token: token, projectID: projectID}
 	p.successors[refused] = p.tokens[recordID]
-	return token.Token, true
+	return token.Token
+}
+
+// join runs fn once for all who ask about the record at the same time. Every caller waits as long as its own context
+// allows, and fn is not cancelled with the caller which started it; the client bounds it.
+func join[T any](
+	ctx context.Context, group *singleflight.Group, recordID int, fn func(context.Context) (T, error),
+) (T, error) {
+	var empty T
+	results := group.DoChan(strconv.Itoa(recordID), func() (any, error) {
+		return fn(context.WithoutCancel(ctx))
+	})
+	select {
+	case <-ctx.Done():
+		return empty, ctx.Err()
+	case result := <-results:
+		if result.Err != nil {
+			return empty, result.Err
+		}
+		return result.Val.(T), nil
+	}
 }
 
 // prune forgets what is known about tokens which have expired. The lock is held.
