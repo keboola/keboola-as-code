@@ -98,4 +98,9 @@ func TestRenewingTransport_MintsOnceAfterARefusedToken(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, send())
 	assert.Equal(t, []string{"secret-1 load", "secret-2 load"}, seen)
 	assert.Equal(t, 2, minter.calls)
+
+	// the refused successor is not kept: the next operation asks Connection again
+	next, err := provider.Token(t.Context(), 1, 7)
+	require.NoError(t, err)
+	assert.Equal(t, "secret-3", next.Token)
 }

@@ -160,6 +160,10 @@ func (b *Bridge) createRecord(
 	// Records which a crash left behind count against the limit, so they go before it is reported.
 	if records.IsLimitReached(err) {
 		owns := func(projectID keboola.ProjectID) (bool, error) { return projectID == sink.ProjectID, nil }
+		// A replaced or stopped record whose revoke failed still counts, and is named by its entry.
+		if err := b.endPendingRecords(ctx, owns); err != nil {
+			b.logger.Warnf(ctx, "cannot end the records of sinks which wait for it: %s", err)
+		}
 		if err := b.revokeOrphans(ctx, owns); err != nil {
 			b.logger.Warnf(ctx, "cannot clean up the records of sinks: %s", err)
 		}

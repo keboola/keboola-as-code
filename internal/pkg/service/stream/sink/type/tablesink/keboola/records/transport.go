@@ -45,5 +45,10 @@ func (t *RenewingTransport) RoundTrip(request *http.Request) (*http.Response, er
 
 	_, _ = io.Copy(io.Discard, response.Body)
 	_ = response.Body.Close()
-	return t.next.RoundTrip(again)
+	response, err = t.next.RoundTrip(again)
+	if err == nil && response.StatusCode == http.StatusUnauthorized {
+		// not handed out again: the next operation asks Connection
+		t.provider.drop(token)
+	}
+	return response, err
 }

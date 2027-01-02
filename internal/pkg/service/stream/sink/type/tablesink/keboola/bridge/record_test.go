@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -47,6 +48,8 @@ type fakeRecords struct {
 	// beforeMint runs while a write is between its read and its transaction.
 	beforeMint func(recordID int)
 	createErr  error
+	// limitUntilRevoked refuses every create for the limit of records until this record is revoked.
+	limitUntilRevoked int
 }
 
 func (f *fakeRecords) Check(context.Context, int, int, []string, records.Operation, records.Proof) error {
@@ -75,6 +78,9 @@ func (f *fakeRecords) RetireOldToken(_ context.Context, _ int, sourceID, sinkID,
 func (f *fakeRecords) Create(_ context.Context, request records.CreateRequest, proof records.Proof) (records.Record, error) {
 	f.lock.Lock()
 	defer f.lock.Unlock()
+	if f.limitUntilRevoked != 0 && !slices.Contains(f.revoked, f.limitUntilRevoked) {
+		return records.Record{}, &records.Error{StatusCode: http.StatusBadRequest, Code: "manage.authorityRecord.limitExceeded"}
+	}
 	if f.createErr != nil {
 		return records.Record{}, f.createErr
 	}
@@ -209,10 +215,23 @@ func TestBridge_SinkRecordLifecycle(t *testing.T) {
 	assert.Equal(t, []int{1}, connection.revoked)
 	assert.Equal(t, 1, tokenCalls())
 
+	// At the limit, a record whose revoke failed when its sink stopped is ended before the create is asked again.
+	connection.failRevoke = true
+	require.NoError(t, defRepo.Sink().Disable(sinkKey, clk.Now(), by, "API").Do(apiCtx).Err())
+	assert.True(t, toEnd(2))
+	connection.failRevoke, connection.limitUntilRevoked = false, 2
+	clk.Advance(time.Second)
+	prepared, finish = prepare(builtIn, keboolaBridge.SinkChange{Sink: sink, Activates: true})
+	require.NoError(t, defRepo.Sink().Enable(sinkKey, clk.Now(), by).Do(prepared).Err())
+	finish(ctx)
+	assert.False(t, toEnd(2))
+	assert.Equal(t, 3, record().RecordID)
+	connection.limitUntilRevoked = 0
+
 	// A record which no write took is revoked.
 	_, finish = prepare(customOnly, keboolaBridge.SinkChange{Sink: sink, Activates: true})
 	finish(ctx)
-	assert.Equal(t, []int{1, 3}, connection.revoked)
+	assert.Equal(t, []int{1, 2, 4}, connection.revoked)
 
 	// The record of a failed operation is revoked by its rollback.
 	rb := rollback.New(d.Logger())
@@ -221,8 +240,8 @@ func TestBridge_SinkRecordLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	failure := errors.New("the write failed")
 	rb.InvokeIfErr(ctx, &failure)
-	assert.Equal(t, []int{1, 3, 4}, connection.revoked)
-	assert.Equal(t, 2, record().RecordID)
+	assert.Equal(t, []int{1, 2, 4, 5}, connection.revoked)
+	assert.Equal(t, 3, record().RecordID)
 
 	// A person with custom roles only who enables a stored-token sink moves it: the old token goes to Connection.
 	otherKey := other.SinkKey
@@ -260,7 +279,7 @@ func TestBridge_SinkRecordLifecycle(t *testing.T) {
 	clk.Advance(time.Second)
 	require.NoError(t, defRepo.Sink().SoftDelete(sinkKey, clk.Now(), by).Do(apiCtx).Err())
 	assert.True(t, record().Ended)
-	assert.True(t, toEnd(2))
+	assert.True(t, toEnd(3))
 	assert.Equal(t, 0, transport.GetCallCountInfo()[http.MethodDelete+" =~/v2/storage/tokens/[0-9]+$"])
 
 	// The clean-up ends what was left: the failed revoke, and an old record which no sink names. A young one and one of
@@ -269,15 +288,15 @@ func TestBridge_SinkRecordLifecycle(t *testing.T) {
 	connection.revoked = nil
 	old, young := clk.Now().Add(-2*time.Hour).Format(time.RFC3339), clk.Now().Format(time.RFC3339)
 	connection.listed = []records.Record{
-		{ID: 2, ProjectID: 123, Origin: "stream-sink", Created: old},
+		{ID: 3, ProjectID: 123, Origin: "stream-sink", Created: old},
 		{ID: 50, ProjectID: 123, Origin: "stream-sink", Created: old},
 		{ID: 51, ProjectID: 123, Origin: "stream-sink", Created: young},
 		{ID: 52, ProjectID: 123, Origin: "holder-api", Created: old},
 	}
 	everything := func(keboola.ProjectID) (bool, error) { return true, nil }
 	require.NoError(t, sinks.CleanSinkRecords(ctx, everything))
-	assert.Equal(t, []int{2, 50}, connection.revoked)
-	assert.False(t, toEnd(2))
+	assert.Equal(t, []int{3, 50}, connection.revoked)
+	assert.False(t, toEnd(3))
 	assert.Equal(t, []string{"my-source/other:my-token"}, connection.retired)
 }
 

@@ -17,9 +17,9 @@ type Provider struct {
 	lock   sync.Mutex
 	tokens map[int]held
 	// successors leads from a token which Storage refused to the one minted in its place.
-	successors map[string]string
-	// final are tokens after which no other is minted on a refusal, so that refusals cannot loop.
-	final map[string]bool
+	successors map[string]held
+	// final are tokens after which no other is minted on a refusal, so that refusals cannot loop, by their expiry.
+	final map[string]time.Time
 }
 
 type held struct {
@@ -35,7 +35,7 @@ type minter interface {
 func NewProvider(client minter, clock clockwork.Clock, refreshBefore time.Duration) *Provider {
 	return &Provider{
 		client: client, clock: clock, refreshBefore: refreshBefore, tokens: map[int]held{},
-		successors: map[string]string{}, final: map[string]bool{},
+		successors: map[string]held{}, final: map[string]time.Time{},
 	}
 }
 
@@ -75,23 +75,58 @@ func (p *Provider) Renew(ctx context.Context, refused string) (string, bool) {
 
 	p.lock.Lock()
 	defer p.lock.Unlock()
-	p.final[token.Token] = true
+	p.prune()
+	p.final[token.Token] = token.Expires
 	if token.Token == refused {
+		// Nothing else to hand out now: the next operation asks Connection again.
+		delete(p.tokens, recordID)
 		return "", false
 	}
 	p.tokens[recordID] = held{Token: token, projectID: projectID}
-	p.successors[refused] = token.Token
+	p.successors[refused] = p.tokens[recordID]
 	return token.Token, true
+}
+
+// prune forgets what is known about tokens which have expired. The lock is held.
+func (p *Provider) prune() {
+	now := p.clock.Now()
+	for refused, successor := range p.successors {
+		if !successor.Expires.After(now) {
+			delete(p.successors, refused)
+		}
+	}
+	for token, expires := range p.final {
+		if !expires.After(now) {
+			delete(p.final, token)
+		}
+	}
+}
+
+// drop stops handing out a token which Storage refused.
+func (p *Provider) drop(refused string) {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	p.dropLocked(refused)
+}
+
+func (p *Provider) dropLocked(refused string) {
+	for recordID, token := range p.tokens {
+		if token.Token.Token == refused {
+			delete(p.tokens, recordID)
+		}
+	}
 }
 
 // holder finds the record whose kept token was refused, or the successor it already has.
 func (p *Provider) holder(refused string) (recordID, projectID int, successor string, found bool) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
-	if successor := p.successors[refused]; successor != "" {
-		return 0, 0, successor, false
+	if successor, ok := p.successors[refused]; ok {
+		return 0, 0, successor.Token.Token, false
 	}
-	if p.final[refused] {
+	if _, ok := p.final[refused]; ok {
+		// It was minted for a refused one and is refused too: it is dropped, so the next operation mints afresh.
+		p.dropLocked(refused)
 		return 0, 0, "", false
 	}
 	for recordID, token := range p.tokens {
