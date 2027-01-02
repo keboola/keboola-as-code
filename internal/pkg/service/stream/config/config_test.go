@@ -147,6 +147,13 @@ sink:
             eventSendTimeout: 30s
             # Number of import jobs running in keboola for single sink
             jobLimit: 2
+            records:
+                # Path to a projected Kubernetes ServiceAccount token for the authority records of sinks; empty disables them. Validation rules: required_if=MoveEnabled true
+                kubernetesTokenPath: ""
+                # Give a sink without an authority record one. A sink which has a record keeps using it when off.
+                moveEnabled: false
+                # Timeout of one call to Connection about the records of sinks. Validation rules: required
+                timeout: 30s
 storage:
     # Mounted volumes path, each volume is in "{type}/{label}" subdir. Validation rules: required
     volumesPath: ""
