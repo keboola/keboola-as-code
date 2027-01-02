@@ -2,13 +2,16 @@ package test
 
 import (
 	"context"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	etcd "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/op"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/level/local/volume/assignment"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/level/local/volume/model"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
@@ -23,9 +26,13 @@ type Volume struct {
 	CloseError       error
 }
 
+// maxAssigned is more volumes than any test registers.
+const maxAssigned = 100
+
 // volumeRepository interface to prevent package import cycles.
 type volumeRepository interface {
 	RegisterWriterVolume(v model.Metadata, leaseID etcd.LeaseID) op.WithResult[model.Metadata]
+	AssignVolumes(cfg assignment.Config, fileOpenedAt time.Time) assignment.Assignment
 }
 
 func NewTestVolume(id model.ID, nodeID string, info model.Spec) *Volume {
@@ -77,6 +84,17 @@ func RegisterCustomWriterVolumes(t *testing.T, ctx context.Context, volumeRepo v
 		txn.Merge(volumeRepo.RegisterWriterVolume(vol, session.Lease()))
 	}
 	require.NoError(t, txn.Do(ctx).Err())
+
+	// Volumes are assigned from a mirror of etcd, which sees the registration a moment later.
+	require.Eventually(t, func() bool {
+		assigned := volumeRepo.AssignVolumes(assignment.Config{Count: maxAssigned}, time.Now()).Volumes
+		for _, vol := range volumes {
+			if !slices.Contains(assigned, vol.ID) {
+				return false
+			}
+		}
+		return true
+	}, 10*time.Second, 5*time.Millisecond, "the registered volumes are not seen")
 }
 
 func (v *Volume) ID() model.ID {
