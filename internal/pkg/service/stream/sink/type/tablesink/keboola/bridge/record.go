@@ -157,7 +157,8 @@ func (b *Bridge) createRecord(
 	if err != nil && !records.IsRefused(err) && ctx.Err() == nil {
 		created, err = b.records.client.Create(ctx, request, person.Proof)
 	}
-	// Records which a crash left behind count against the limit, so they go before it is reported.
+	// Records which wait to be ended, or which no sink has named for the grace time, count against the limit, so they go
+	// before it is reported. A younger unnamed one stays.
 	if records.IsLimitReached(err) {
 		owns := func(projectID keboola.ProjectID) (bool, error) { return projectID == sink.ProjectID, nil }
 		// A replaced or stopped record whose revoke failed still counts, and is named by its entry.

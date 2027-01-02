@@ -20,7 +20,7 @@ type RecordsConfig struct {
 	Timeout             time.Duration `configKey:"timeout" configUsage:"Timeout of one call to Connection about the records of sinks." validate:"required"`
 	RefreshBefore       time.Duration `configKey:"refreshBefore" configUsage:"A minted token is replaced this long before it expires; longer than the longest upload or load." validate:"required"`
 	CleanupInterval     time.Duration `configKey:"cleanupInterval" configUsage:"How often the leftovers of the authority records of sinks are cleaned up." validate:"required"`
-	OrphanAge           time.Duration `configKey:"orphanAge" configUsage:"A record which no sink names is revoked after this age; longer than the longest task of a sink." validate:"required"`
+	OrphanGrace         time.Duration `configKey:"orphanGrace" configUsage:"A record which no sink names is revoked once it has been seen like that for this long; longer than the longest task of a sink and than a restore of etcd takes." validate:"required"`
 }
 
 func NewConfig() Config {
@@ -29,7 +29,7 @@ func NewConfig() Config {
 		JobLimit:         2,
 		Records: RecordsConfig{
 			Timeout: 30 * time.Second, RefreshBefore: time.Hour,
-			CleanupInterval: 10 * time.Minute, OrphanAge: time.Hour,
+			CleanupInterval: 10 * time.Minute, OrphanGrace: 24 * time.Hour,
 		},
 	}
 }

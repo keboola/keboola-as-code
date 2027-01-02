@@ -282,21 +282,28 @@ func TestBridge_SinkRecordLifecycle(t *testing.T) {
 	assert.True(t, toEnd(3))
 	assert.Equal(t, 0, transport.GetCallCountInfo()[http.MethodDelete+" =~/v2/storage/tokens/[0-9]+$"])
 
-	// The clean-up ends what was left: the failed revoke, and an old record which no sink names. A young one and one of
-	// another origin stay.
+	// The clean-up ends what was left, the failed revoke at once. A record which no sink names is ended only after it
+	// was seen like that for the grace time, and one of another origin stays.
 	connection.failRevoke, connection.retireErr = false, nil
 	connection.revoked = nil
-	old, young := clk.Now().Add(-2*time.Hour).Format(time.RFC3339), clk.Now().Format(time.RFC3339)
 	connection.listed = []records.Record{
-		{ID: 3, ProjectID: 123, Origin: "stream-sink", Created: old},
-		{ID: 50, ProjectID: 123, Origin: "stream-sink", Created: old},
-		{ID: 51, ProjectID: 123, Origin: "stream-sink", Created: young},
-		{ID: 52, ProjectID: 123, Origin: "holder-api", Created: old},
+		{ID: 3, ProjectID: 123, Origin: "stream-sink"},
+		{ID: 50, ProjectID: 123, Origin: "stream-sink"},
+		{ID: 52, ProjectID: 123, Origin: "holder-api"},
 	}
 	everything := func(keboola.ProjectID) (bool, error) { return true, nil }
 	require.NoError(t, sinks.CleanSinkRecords(ctx, everything))
-	assert.Equal(t, []int{3, 50}, connection.revoked)
+	assert.Equal(t, []int{3}, connection.revoked)
 	assert.False(t, toEnd(3))
+
+	connection.listed = connection.listed[1:]
+	clk.Advance(24*time.Hour - time.Minute)
+	require.NoError(t, sinks.CleanSinkRecords(ctx, everything))
+	assert.Equal(t, []int{3}, connection.revoked)
+
+	clk.Advance(time.Minute)
+	require.NoError(t, sinks.CleanSinkRecords(ctx, everything))
+	assert.Equal(t, []int{3, 50}, connection.revoked)
 	assert.Equal(t, []string{"my-source/other:my-token"}, connection.retired)
 }
 

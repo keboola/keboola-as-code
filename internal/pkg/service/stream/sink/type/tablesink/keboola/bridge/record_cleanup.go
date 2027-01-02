@@ -2,11 +2,11 @@ package bridge
 
 import (
 	"context"
-	"time"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/utctime"
 	keboolasink "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/records"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
@@ -21,7 +21,8 @@ const (
 type ownsProject func(projectID keboola.ProjectID) (bool, error)
 
 // CleanSinkRecords finishes what the writes of sinks left over: it revokes ended records, has old tokens retired and
-// revokes the records which no sink of Stream names, which a crash between a create and its write leaves behind.
+// revokes the records which no sink of Stream has named for a while, which a crash between a create and its write
+// leaves behind.
 func (b *Bridge) CleanSinkRecords(ctx context.Context, owns ownsProject) error {
 	if b.records == nil {
 		return nil
@@ -75,31 +76,12 @@ func (b *Bridge) retirePendingTokens(ctx context.Context, owns ownsProject) erro
 }
 
 // revokeOrphans lists the records of Connection first and reads the sinks after, so a record written in between is
-// found. A record younger than the orphan age may belong to a task which has not written yet.
+// found. A record which no sink names is marked with the time it was first seen like that, and revoked once the mark
+// is older than the grace time. Without its marks, as after a loss of etcd, the count starts again.
 func (b *Bridge) revokeOrphans(ctx context.Context, owns ownsProject) error {
-	var candidates []records.Record
-	oldest := b.clock.Now().Add(-b.config.Records.OrphanAge)
-	for afterID := 0; ; {
-		page, err := b.records.client.ListAll(ctx, afterID, recordPageSize)
-		if err != nil {
-			return errors.Errorf("cannot list the authority records of sinks: %w", err)
-		}
-		for _, record := range page {
-			afterID = max(afterID, record.ID)
-			created, err := time.Parse(time.RFC3339, record.Created)
-			if err != nil {
-				return errors.Errorf(`cannot read when the record "%d" was created: %w`, record.ID, err)
-			}
-			if record.Origin == originSink && created.Before(oldest) {
-				candidates = append(candidates, record)
-			}
-		}
-		if len(page) < recordPageSize {
-			break
-		}
-	}
-	if len(candidates) == 0 {
-		return nil
+	listed, err := b.listSinkRecords(ctx)
+	if err != nil {
+		return err
 	}
 
 	named := map[int]bool{}
@@ -113,21 +95,83 @@ func (b *Bridge) revokeOrphans(ctx context.Context, owns ownsProject) error {
 		}
 	}
 
-	for _, record := range candidates {
-		if named[record.ID] {
-			continue
-		}
-		owned, err := owns(keboola.ProjectID(record.ProjectID))
+	stored, err := b.schema.SinkRecordOrphan().GetAll(b.client).Do(ctx).All()
+	if err != nil {
+		return err
+	}
+	marks := map[int]keboolasink.OrphanRecord{}
+	for _, mark := range stored {
+		marks[mark.RecordID] = mark
+	}
+
+	now := b.clock.Now()
+	for _, record := range listed {
+		mark, marked := marks[record.ID]
+		delete(marks, record.ID)
+
+		projectID := keboola.ProjectID(record.ProjectID)
+		owned, err := owns(projectID)
 		if err != nil {
 			return err
 		}
 		if !owned {
 			continue
 		}
-		b.logger.Infof(ctx, `revoking the authority record "%d" of project "%d", no sink names it`, record.ID, record.ProjectID)
-		if err := b.records.client.Revoke(ctx, record.ID); err != nil {
-			b.logger.Warnf(ctx, `cannot revoke the authority record "%d": %s`, record.ID, err)
+
+		key := b.schema.SinkRecordOrphan().ForRecord(projectID, record.ID)
+		switch {
+		case named[record.ID]:
+			if marked {
+				err = key.Delete(b.client).Do(ctx).Err()
+			}
+		case !marked:
+			// Another node may mark it at the same time, the first mark counts.
+			mark = keboolasink.OrphanRecord{ProjectID: projectID, RecordID: record.ID, FirstSeen: utctime.From(now)}
+			err = key.PutIfNotExists(b.client, mark).Do(ctx).Err()
+		case now.Sub(mark.FirstSeen.Time()) >= b.config.Records.OrphanGrace:
+			b.logger.Infof(ctx, `revoking the authority record "%d" of project "%d", no sink names it`, record.ID, projectID)
+			if err := b.records.client.Revoke(ctx, record.ID); err != nil {
+				b.logger.Warnf(ctx, `cannot revoke the authority record "%d": %s`, record.ID, err)
+				continue
+			}
+			err = key.Delete(b.client).Do(ctx).Err()
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	// What is left are marks of records which Connection lists no more.
+	for _, mark := range marks {
+		owned, err := owns(mark.ProjectID)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			continue
+		}
+		if err := b.schema.SinkRecordOrphan().ForRecord(mark.ProjectID, mark.RecordID).Delete(b.client).Do(ctx).Err(); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// listSinkRecords returns the active records of sinks of every project.
+func (b *Bridge) listSinkRecords(ctx context.Context) (listed []records.Record, err error) {
+	for afterID := 0; ; {
+		page, err := b.records.client.ListAll(ctx, afterID, recordPageSize)
+		if err != nil {
+			return nil, errors.Errorf("cannot list the authority records of sinks: %w", err)
+		}
+		for _, record := range page {
+			afterID = max(afterID, record.ID)
+			if record.Origin == originSink {
+				listed = append(listed, record)
+			}
+		}
+		if len(page) < recordPageSize {
+			return listed, nil
+		}
+	}
 }

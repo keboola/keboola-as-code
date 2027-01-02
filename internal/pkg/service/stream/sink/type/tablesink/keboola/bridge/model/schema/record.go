@@ -3,6 +3,8 @@ package schema
 import (
 	"strconv"
 
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
+
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/serde"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
@@ -17,6 +19,10 @@ type (
 	// SinkRecordEnd is an etcd prefix of the records which no sink runs on any more and which are not revoked yet.
 	SinkRecordEnd struct {
 		etcdop.PrefixT[keboolasink.SinkRecord]
+	}
+	// SinkRecordOrphan is an etcd prefix of the records which no sink names, by project.
+	SinkRecordOrphan struct {
+		etcdop.PrefixT[keboolasink.OrphanRecord]
 	}
 	// SinkOldToken is an etcd prefix of the stored tokens which are to be deleted by Connection.
 	SinkOldToken struct {
@@ -42,6 +48,14 @@ func forSinkRecordEnd(s *serde.Serde) SinkRecordEnd {
 
 func (v SinkRecordEnd) ForRecord(k key.SinkKey, recordID int) etcdop.KeyT[keboolasink.SinkRecord] {
 	return v.Add(k.String()).Key(strconv.Itoa(recordID))
+}
+
+func forSinkRecordOrphan(s *serde.Serde) SinkRecordOrphan {
+	return SinkRecordOrphan{PrefixT: etcdop.NewTypedPrefix[keboolasink.OrphanRecord]("storage/keboola/sink-record-orphan", s)}
+}
+
+func (v SinkRecordOrphan) ForRecord(projectID keboola.ProjectID, recordID int) etcdop.KeyT[keboolasink.OrphanRecord] {
+	return v.Add(projectID.String()).Key(strconv.Itoa(recordID))
 }
 
 func forSinkOldToken(s *serde.Serde) SinkOldToken {

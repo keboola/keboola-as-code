@@ -3,6 +3,7 @@ package keboola
 import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/utctime"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 )
 
@@ -17,6 +18,13 @@ type SinkRecord struct {
 	BucketID keboola.BucketID `json:"bucketId"`
 	// Ended is a sink which was disabled or deleted: its record is revoked, and enabling it makes a new one.
 	Ended bool `json:"ended,omitempty"`
+}
+
+// OrphanRecord marks a record of Connection which no sink names, since it was first seen like that.
+type OrphanRecord struct {
+	ProjectID keboola.ProjectID `json:"projectId" validate:"required"`
+	RecordID  int               `json:"recordId" validate:"required"`
+	FirstSeen utctime.UTCTime   `json:"firstSeen" validate:"required"`
 }
 
 // OldToken is the stored token of a sink which runs on a record or is stopped, kept until Connection has deleted it.

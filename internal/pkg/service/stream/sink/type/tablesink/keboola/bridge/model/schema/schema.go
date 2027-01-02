@@ -8,6 +8,7 @@ type Schema struct {
 	sinkRecord    SinkRecord
 	sinkRecordEnd SinkRecordEnd
 	sinkOldToken  SinkOldToken
+	orphan        SinkRecordOrphan
 }
 
 func New(s *serde.Serde) Schema {
@@ -17,6 +18,7 @@ func New(s *serde.Serde) Schema {
 		sinkRecord:    forSinkRecord(s),
 		sinkRecordEnd: forSinkRecordEnd(s),
 		sinkOldToken:  forSinkOldToken(s),
+		orphan:        forSinkRecordOrphan(s),
 	}
 }
 
@@ -38,4 +40,8 @@ func (s Schema) File() File {
 
 func (s Schema) SinkOldToken() SinkOldToken {
 	return s.sinkOldToken
+}
+
+func (s Schema) SinkRecordOrphan() SinkRecordOrphan {
+	return s.orphan
 }

@@ -158,8 +158,8 @@ sink:
                 refreshBefore: 1h0m0s
                 # How often the leftovers of the authority records of sinks are cleaned up. Validation rules: required
                 cleanupInterval: 10m0s
-                # A record which no sink names is revoked after this age; longer than the longest task of a sink. Validation rules: required
-                orphanAge: 1h0m0s
+                # A record which no sink names is revoked once it has been seen like that for this long; longer than the longest task of a sink and than a restore of etcd takes. Validation rules: required
+                orphanGrace: 24h0m0s
 storage:
     # Mounted volumes path, each volume is in "{type}/{label}" subdir. Validation rules: required
     volumesPath: ""
