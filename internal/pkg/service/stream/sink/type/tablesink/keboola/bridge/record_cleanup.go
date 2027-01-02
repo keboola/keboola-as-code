@@ -52,7 +52,7 @@ func (b *Bridge) endPendingRecords(ctx context.Context, owns ownsProject) error 
 			return err
 		}
 		if owned {
-			b.endRecord(ctx, record)
+			_ = b.endRecord(ctx, record) // logged, and tried again by the next run
 		}
 	}
 	return nil
@@ -69,7 +69,7 @@ func (b *Bridge) retirePendingTokens(ctx context.Context, owns ownsProject) erro
 			return err
 		}
 		if owned {
-			b.retireToken(ctx, old)
+			_ = b.retireToken(ctx, old) // logged, and tried again by the next run
 		}
 	}
 	return nil

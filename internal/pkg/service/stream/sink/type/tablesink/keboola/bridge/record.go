@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 
@@ -234,6 +235,29 @@ func (b *Bridge) endRecordOnCommit(record keboolasink.SinkRecord) *op.AtomicOp[o
 	return b.writeRecord(ended, &record)
 }
 
+// callsAfterCommit is shared by what one write asks of Connection once it is committed. The sinks of a source are
+// locked meanwhile, so after the first failed call the rest is left to the clean-up, which reads the same entries.
+type callsAfterCommit struct {
+	failed atomic.Bool
+}
+
+type callsAfterCommitKey struct{}
+
+func (callsAfterCommitKey) String() string {
+	return "keboolaSinkRecordCalls"
+}
+
+// callsOfWrite is the state of the atomic operation which is being generated.
+func callsOfWrite(ctx context.Context) *callsAfterCommit {
+	store := op.AtomicOpCtxFrom(ctx)
+	if calls, ok := store.Value(callsAfterCommitKey{}).(*callsAfterCommit); ok {
+		return calls
+	}
+	calls := &callsAfterCommit{}
+	store.SetValue(callsAfterCommitKey{}, calls)
+	return calls
+}
+
 // writeRecord stores the record of a sink, and in the same transaction the record which is to be ended.
 func (b *Bridge) writeRecord(record keboolasink.SinkRecord, toEnd *keboolasink.SinkRecord) *op.AtomicOp[op.NoResult] {
 	return op.Atomic(b.client, &op.NoResult{}).
@@ -243,7 +267,12 @@ func (b *Bridge) writeRecord(record keboolasink.SinkRecord, toEnd *keboolasink.S
 				return op.Txn(b.client).Then(ops...)
 			}
 			ops = append(ops, b.schema.SinkRecordEnd().ForRecord(toEnd.SinkKey, toEnd.RecordID).Put(b.client, *toEnd))
-			return onCommit(op.Txn(b.client).Then(ops...), func() { b.endRecord(ctx, *toEnd) })
+			calls := callsOfWrite(ctx)
+			return onCommit(op.Txn(b.client).Then(ops...), func() {
+				if !calls.failed.Load() && b.endRecord(ctx, *toEnd) != nil {
+					calls.failed.Store(true)
+				}
+			})
 		})
 }
 
@@ -252,12 +281,17 @@ func (b *Bridge) retireTokenOnCommit(token keboolasink.Token) *op.AtomicOp[op.No
 	old := keboolasink.OldToken{Token: token}
 	return op.Atomic(b.client, &op.NoResult{}).
 		Write(func(ctx context.Context) op.Op {
+			calls := callsOfWrite(ctx)
 			return onCommit(
 				op.Txn(b.client).Then(
 					b.schema.Token().ForSink(token.SinkKey).Delete(b.client),
 					b.schema.SinkOldToken().ForToken(token.SinkKey, token.TokenID).Put(b.client, old),
 				),
-				func() { b.retireToken(ctx, old) },
+				func() {
+					if !calls.failed.Load() && b.retireToken(ctx, old) != nil {
+						calls.failed.Store(true)
+					}
+				},
 			)
 		})
 }
@@ -268,13 +302,13 @@ func onCommit(txn *op.TxnOp[op.NoResult], fn func()) op.Op {
 	return txn.OnSucceeded(func(*op.TxnResult[op.NoResult]) { fn() })
 }
 
-// retireToken has Connection delete the old token of a sink. A failure leaves the entry in place, to be tried later
-// unless Connection says the token is not the one of the sink.
-func (b *Bridge) retireToken(ctx context.Context, old keboolasink.OldToken) {
+// retireToken has Connection delete the old token of a sink, within the deadline of ctx. A failure leaves the entry
+// in place, to be tried later unless Connection says the token is not the one of the sink.
+func (b *Bridge) retireToken(ctx context.Context, old keboolasink.OldToken) error {
 	if b.records == nil || old.Refused {
-		return
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.config.Records.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, b.config.Records.Timeout)
 	defer cancel()
 
 	entry := b.schema.SinkOldToken().ForToken(old.SinkKey, old.TokenID)
@@ -298,25 +332,28 @@ func (b *Bridge) retireToken(ctx context.Context, old keboolasink.OldToken) {
 	if err != nil {
 		b.logger.Warnf(ctx, `cannot retire the old token of sink "%s", it is tried later: %s`, old.SinkKey, err)
 	}
+	return err
 }
 
-// endRecord revokes a record which no sink runs on any more. A failure leaves the entry to be ended in place.
-func (b *Bridge) endRecord(ctx context.Context, record keboolasink.SinkRecord) {
+// endRecord revokes a record which no sink runs on any more, within the deadline of ctx. A failure leaves the entry
+// to be ended in place.
+func (b *Bridge) endRecord(ctx context.Context, record keboolasink.SinkRecord) error {
 	if b.records == nil {
-		return
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.config.Records.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, b.config.Records.Timeout)
 	defer cancel()
 
 	// Connection answers a repeated revoke with success.
 	if err := b.records.client.Revoke(ctx, record.RecordID); err != nil {
 		b.logger.Warnf(ctx, `cannot revoke the record of sink "%s", it is tried later: %s`, record.SinkKey, err)
-		return
+		return err
 	}
 	b.records.tokens.Forget(record.RecordID)
 	if err := b.schema.SinkRecordEnd().ForRecord(record.SinkKey, record.RecordID).Delete(b.client).Do(ctx).Err(); err != nil {
 		b.logger.Warnf(ctx, `cannot forget the revoked record of sink "%s": %s`, record.SinkKey, err)
 	}
+	return nil
 }
 
 // PurgeSinkRecords drops what is kept about the records of the sinks of a source which is erased. The records are

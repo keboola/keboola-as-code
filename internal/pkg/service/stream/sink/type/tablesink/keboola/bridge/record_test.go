@@ -37,14 +37,15 @@ import (
 
 // fakeRecords is the Connection of the records of sinks.
 type fakeRecords struct {
-	lock       sync.Mutex
-	proofs     []records.Proof
-	created    []records.CreateRequest
-	revoked    []int
-	failRevoke bool
-	retired    []string
-	retireErr  error
-	listed     []records.Record
+	lock         sync.Mutex
+	proofs       []records.Proof
+	created      []records.CreateRequest
+	revoked      []int
+	failRevoke   bool
+	beforeRevoke func(context.Context)
+	retired      []string
+	retireErr    error
+	listed       []records.Record
 	// beforeMint runs while a write is between its read and its transaction.
 	beforeMint func(recordID int)
 	createErr  error
@@ -89,7 +90,10 @@ func (f *fakeRecords) Create(_ context.Context, request records.CreateRequest, p
 	return records.Record{ID: len(f.created), ProjectID: request.ProjectID}, nil
 }
 
-func (f *fakeRecords) Revoke(_ context.Context, recordID int) error {
+func (f *fakeRecords) Revoke(ctx context.Context, recordID int) error {
+	if f.beforeRevoke != nil {
+		f.beforeRevoke(ctx)
+	}
 	f.lock.Lock()
 	defer f.lock.Unlock()
 	if f.failRevoke {
