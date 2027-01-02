@@ -20,6 +20,22 @@ const (
 // ownsProject reports whether the node cleans up the project; the work is split between the nodes.
 type ownsProject func(projectID keboola.ProjectID) (bool, error)
 
+// cleanupCalls says how far a clean-up goes with its calls to Connection. One which runs while sinks are locked stops
+// after the first failed call; the periodic one tries every entry until its time is up, so that an entry which always
+// fails does not keep the others waiting.
+type cleanupCalls struct {
+	stopOnFailure bool
+	failed        bool
+}
+
+func (c *cleanupCalls) over(ctx context.Context) bool {
+	return ctx.Err() != nil || (c.stopOnFailure && c.failed)
+}
+
+func (c *cleanupCalls) note(err error) {
+	c.failed = c.failed || err != nil
+}
+
 // CleanSinkRecords finishes what the writes of sinks left over: it revokes ended records, has old tokens retired and
 // revokes the records which no sink of Stream has named for a while, which a crash between a create and its write
 // leaves behind.
@@ -28,20 +44,21 @@ func (b *Bridge) CleanSinkRecords(ctx context.Context, owns ownsProject) error {
 		return nil
 	}
 
+	calls := &cleanupCalls{}
 	errs := errors.NewMultiError()
-	if err := b.endPendingRecords(ctx, owns); err != nil {
+	if err := b.endPendingRecords(ctx, owns, calls); err != nil {
 		errs.Append(err)
 	}
-	if err := b.retirePendingTokens(ctx, owns); err != nil {
+	if err := b.retirePendingTokens(ctx, owns, calls); err != nil {
 		errs.Append(err)
 	}
-	if err := b.revokeOrphans(ctx, owns); err != nil {
+	if err := b.revokeOrphans(ctx, owns, calls); err != nil {
 		errs.Append(err)
 	}
 	return errs.ErrorOrNil()
 }
 
-func (b *Bridge) endPendingRecords(ctx context.Context, owns ownsProject) error {
+func (b *Bridge) endPendingRecords(ctx context.Context, owns ownsProject, calls *cleanupCalls) error {
 	pending, err := b.schema.SinkRecordEnd().GetAll(b.client).Do(ctx).All()
 	if err != nil {
 		return err
@@ -51,14 +68,14 @@ func (b *Bridge) endPendingRecords(ctx context.Context, owns ownsProject) error 
 		if err != nil {
 			return err
 		}
-		if owned {
-			_ = b.endRecord(ctx, record) // logged, and tried again by the next run
+		if owned && !calls.over(ctx) {
+			calls.note(b.endRecord(ctx, record)) // logged, and tried again by the next run
 		}
 	}
 	return nil
 }
 
-func (b *Bridge) retirePendingTokens(ctx context.Context, owns ownsProject) error {
+func (b *Bridge) retirePendingTokens(ctx context.Context, owns ownsProject, calls *cleanupCalls) error {
 	pending, err := b.schema.SinkOldToken().GetAll(b.client).Do(ctx).All()
 	if err != nil {
 		return err
@@ -68,8 +85,8 @@ func (b *Bridge) retirePendingTokens(ctx context.Context, owns ownsProject) erro
 		if err != nil {
 			return err
 		}
-		if owned {
-			_ = b.retireToken(ctx, old) // logged, and tried again by the next run
+		if owned && !calls.over(ctx) {
+			calls.note(b.retireToken(ctx, old)) // logged, and tried again by the next run
 		}
 	}
 	return nil
@@ -78,7 +95,7 @@ func (b *Bridge) retirePendingTokens(ctx context.Context, owns ownsProject) erro
 // revokeOrphans lists the records of Connection first and reads the sinks after, so a record written in between is
 // found. A record which no sink names is marked with the time it was first seen like that, and revoked once the mark
 // is older than the grace time. Without its marks, as after a loss of etcd, the count starts again.
-func (b *Bridge) revokeOrphans(ctx context.Context, owns ownsProject) error {
+func (b *Bridge) revokeOrphans(ctx context.Context, owns ownsProject, calls *cleanupCalls) error {
 	listed, err := b.listSinkRecords(ctx)
 	if err != nil {
 		return err
@@ -128,9 +145,11 @@ func (b *Bridge) revokeOrphans(ctx context.Context, owns ownsProject) error {
 			// Another node may mark it at the same time, the first mark counts.
 			mark = keboolasink.OrphanRecord{ProjectID: projectID, RecordID: record.ID, FirstSeen: utctime.From(now)}
 			err = key.PutIfNotExists(b.client, mark).Do(ctx).Err()
-		case now.Sub(mark.FirstSeen.Time()) >= b.config.Records.OrphanGrace:
+		case now.Sub(mark.FirstSeen.Time()) >= b.config.Records.OrphanGrace && !calls.over(ctx):
 			b.logger.Infof(ctx, `revoking the authority record "%d" of project "%d", no sink names it`, record.ID, projectID)
-			if err := b.records.client.Revoke(ctx, record.ID); err != nil {
+			err = b.records.client.Revoke(ctx, record.ID)
+			calls.note(err)
+			if err != nil {
 				b.logger.Warnf(ctx, `cannot revoke the authority record "%d": %s`, record.ID, err)
 				continue
 			}

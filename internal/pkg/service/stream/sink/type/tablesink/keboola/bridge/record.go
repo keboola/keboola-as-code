@@ -163,10 +163,11 @@ func (b *Bridge) createRecord(
 	if records.IsLimitReached(err) {
 		owns := func(projectID keboola.ProjectID) (bool, error) { return projectID == sink.ProjectID, nil }
 		// A replaced or stopped record whose revoke failed still counts, and is named by its entry.
-		if err := b.endPendingRecords(ctx, owns); err != nil {
+		calls := &cleanupCalls{stopOnFailure: true}
+		if err := b.endPendingRecords(ctx, owns, calls); err != nil {
 			b.logger.Warnf(ctx, "cannot end the records of sinks which wait for it: %s", err)
 		}
-		if err := b.revokeOrphans(ctx, owns); err != nil {
+		if err := b.revokeOrphans(ctx, owns, calls); err != nil {
 			b.logger.Warnf(ctx, "cannot clean up the records of sinks: %s", err)
 		}
 		created, err = b.records.client.Create(ctx, request, person.Proof)

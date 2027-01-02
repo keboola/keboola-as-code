@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
+	keboolaBridge "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge/model/schema"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/test"
 )
@@ -51,4 +52,31 @@ func TestBridge_SinkRecordRevokesWithFailingConnection(t *testing.T) {
 	require.NoError(t, e.bridge().CleanSinkRecords(e.ctx, everyProject))
 	assert.Zero(t, waiting())
 	assert.ElementsMatch(t, []int{1, 2, 3}, e.connection.revoked)
+}
+
+// At the limit of records the create runs under the lock of the sinks, so a Connection which fails to revoke is asked
+// once there; the periodic clean-up tries every entry.
+func TestBridge_SinkRecordLimitWithFailingRevoke(t *testing.T) {
+	t.Parallel()
+
+	e := newRecordEnv(t)
+	for i := range 3 {
+		e.createSink(key.SinkID(fmt.Sprintf("sink-%d", i)), customOnlyPerson)
+	}
+	var attempts int
+	e.connection.beforeRevoke = func(context.Context) { attempts++ }
+	e.connection.failRevoke = true
+	e.clk.Advance(time.Second)
+	require.NoError(t, e.d.DefinitionRepository().Source().Disable(e.sourceKey, e.clk.Now(), test.ByUser(), "API").Do(e.request()).Err())
+
+	attempts = 0
+	e.connection.limitUntilRevoked = 99
+	sink := test.NewKeboolaTableSink(e.sinkKey("one-more"))
+	_, _, err := e.prepare(e.request(), customOnlyPerson, keboolaBridge.SinkChange{Sink: sink, New: true})
+	require.ErrorContains(t, err, "as many sinks on authority records as it may have")
+	assert.Equal(t, 1, attempts)
+
+	attempts = 0
+	require.NoError(t, e.bridge().CleanSinkRecords(e.ctx, everyProject))
+	assert.Equal(t, 3, attempts)
 }
