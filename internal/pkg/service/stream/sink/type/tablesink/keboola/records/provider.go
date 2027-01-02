@@ -45,6 +45,13 @@ func (p *Provider) Token(ctx context.Context, projectID, recordID int) (Token, e
 	return token, nil
 }
 
+// Forget drops the token of the record: it is revoked, or Storage refused it and it is to be minted again.
+func (p *Provider) Forget(recordID int) {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	delete(p.tokens, recordID)
+}
+
 func (p *Provider) kept(recordID int) (Token, bool) {
 	p.lock.Lock()
 	defer p.lock.Unlock()

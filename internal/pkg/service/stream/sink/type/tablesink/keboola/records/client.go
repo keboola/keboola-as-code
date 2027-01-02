@@ -27,6 +27,21 @@ const (
 	pathMint    = "/manage/internal/auth-bridge/mint-storage-token"
 	// maxErrorBody bounds what is read of the body of a refusal.
 	maxErrorBody = 64 * 1024
+
+	// reasonSinkBucketGone refuses a mint: the bucket of the record is gone. A restored bucket is another one.
+	reasonSinkBucketGone = "sinkBucketGone"
+	// reasonTokenNotSinkShape refuses a retire: the token is not the one of the sink, and stays.
+	reasonTokenNotSinkShape = "tokenNotSinkShape"
+)
+
+// Operation names what is only stopping a sink, which may be asked about a sink whose bucket is gone.
+type Operation string
+
+const (
+	// OperationUse creates, changes or runs a sink: every bucket has to exist.
+	OperationUse     Operation = ""
+	OperationDisable Operation = "disable"
+	OperationDelete  Operation = "delete"
 )
 
 // Client calls Connection. Requests and responses carry secrets, so its HTTP client is its own and is never logged.
@@ -77,6 +92,8 @@ type Error struct {
 	// Code is the string code of the refusal, empty when the answer names none.
 	Code    string
 	Message string
+	// Reason is why, when Connection tells it.
+	Reason string
 }
 
 func (e *Error) Error() string {
@@ -88,6 +105,22 @@ func IsRefused(err error) bool {
 	var apiErr *Error
 	return errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
 		apiErr.StatusCode != http.StatusTooManyRequests && apiErr.StatusCode != http.StatusRequestTimeout
+}
+
+// IsBucketGone reports a mint refused because the bucket of the record is gone, which ends the record for good.
+func IsBucketGone(err error) bool {
+	return hasReason(err, reasonSinkBucketGone)
+}
+
+// IsNotSinkToken reports a token which Connection will never retire as the one of the sink. Any other refusal of a
+// retire may pass later, for example once the stack is set up.
+func IsNotSinkToken(err error) bool {
+	return hasReason(err, reasonTokenNotSinkShape)
+}
+
+func hasReason(err error, reason string) bool {
+	var apiErr *Error
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden && apiErr.Reason == reason
 }
 
 // NewClient returns a client of the Connection at connectionURL which signs with the token in tokenPath.
@@ -109,14 +142,20 @@ func NewClient(connectionURL, tokenPath string, timeout time.Duration) (*Client,
 	}, nil
 }
 
-// Check asks whether the person may manage a sink of every one of the tables. Nothing is written.
-func (c *Client) Check(ctx context.Context, projectID, branchID int, tableIDs []string, proof Proof) error {
+// Check asks whether the person may do the operation on a sink of every one of the tables. Nothing is written.
+func (c *Client) Check(
+	ctx context.Context, projectID, branchID int, tableIDs []string, operation Operation, proof Proof,
+) error {
 	body := struct {
-		ProjectID    int      `json:"projectId"`
-		BranchID     int      `json:"branchId"`
-		TableIDs     []string `json:"tableIds"`
-		StorageToken string   `json:"storageToken,omitempty"`
-	}{ProjectID: projectID, BranchID: branchID, TableIDs: tableIDs, StorageToken: proof.StorageToken}
+		ProjectID    int       `json:"projectId"`
+		BranchID     int       `json:"branchId"`
+		TableIDs     []string  `json:"tableIds"`
+		Operation    Operation `json:"operation,omitempty"`
+		StorageToken string    `json:"storageToken,omitempty"`
+	}{
+		ProjectID: projectID, BranchID: branchID, TableIDs: tableIDs, Operation: operation,
+		StorageToken: proof.StorageToken,
+	}
 	return c.call(ctx, http.MethodPost, pathSinks+"/check", proof.Bearer, body, http.StatusNoContent, nil)
 }
 
@@ -154,6 +193,15 @@ func (c *Client) List(ctx context.Context, projectID, afterID, limit int) ([]Rec
 		"afterId":   {strconv.Itoa(afterID)},
 		"limit":     {strconv.Itoa(limit)},
 	}
+	var records []Record
+	err := c.call(ctx, http.MethodGet, pathRecords+"?"+query.Encode(), "", nil, http.StatusOK, &records)
+	return records, err
+}
+
+// ListAll returns a page of the active sink records of every project, with ids above afterID. The records of a project
+// none of whose sinks Stream kept are found this way only.
+func (c *Client) ListAll(ctx context.Context, afterID, limit int) ([]Record, error) {
+	query := url.Values{"allProjects": {"1"}, "afterId": {strconv.Itoa(afterID)}, "limit": {strconv.Itoa(limit)}}
 	var records []Record
 	err := c.call(ctx, http.MethodGet, pathRecords+"?"+query.Encode(), "", nil, http.StatusOK, &records)
 	return records, err
@@ -213,11 +261,19 @@ func (c *Client) call(ctx context.Context, method, path, bearer string, body any
 	if response.StatusCode != success {
 		apiErr := &Error{StatusCode: response.StatusCode}
 		var answer struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
+			Code   string          `json:"code"`
+			Error  string          `json:"error"`
+			Params json.RawMessage `json:"params"`
 		}
 		if json.NewDecoder(io.LimitReader(response.Body, maxErrorBody)).Decode(&answer) == nil {
 			apiErr.Code, apiErr.Message = answer.Code, answer.Error
+			// An answer without parameters has an empty list there instead of an object.
+			var params struct {
+				Reason string `json:"reason"`
+			}
+			if json.Unmarshal(answer.Params, &params) == nil {
+				apiErr.Reason = params.Reason
+			}
 		}
 		return apiErr
 	}

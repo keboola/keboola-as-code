@@ -58,7 +58,8 @@ func TestClient_Requests(t *testing.T) {
 	}, *got)
 
 	client, got = newClient(t, http.StatusNoContent, "")
-	require.NoError(t, client.Check(t.Context(), 1, 2, []string{"in.c-web.clicks"}, records.Proof{StorageToken: "1-abc"}))
+	proof := records.Proof{StorageToken: "1-abc"}
+	require.NoError(t, client.Check(t.Context(), 1, 2, []string{"in.c-web.clicks"}, records.OperationUse, proof))
 	assert.Empty(t, got.subject)
 	assert.JSONEq(t, `{"projectId":1,"branchId":2,"tableIds":["in.c-web.clicks"],"storageToken":"1-abc"}`, got.body)
 
@@ -69,6 +70,35 @@ func TestClient_Requests(t *testing.T) {
 	assert.False(t, token.Expires.IsZero())
 	assert.Empty(t, got.subject)
 	assert.JSONEq(t, `{"projectId":1,"authorityRecordId":7}`, got.body)
+}
+
+// The two reasons Stream acts on: one ends a record, the other keeps an old token for good.
+func TestClient_Reasons(t *testing.T) {
+	t.Parallel()
+
+	client, _ := newClient(t, http.StatusForbidden, `{"code":"manage.authBridge.mintRefused","params":{"reason":"sinkBucketGone"}}`)
+	_, err := client.Mint(t.Context(), 1, 7)
+	assert.True(t, records.IsBucketGone(err))
+	assert.False(t, records.IsNotSinkToken(err))
+
+	client, _ = newClient(t, http.StatusForbidden, `{"params":{"reason":"tokenNotSinkShape"}}`)
+	assert.True(t, records.IsNotSinkToken(client.RetireOldToken(t.Context(), 1, "web", "clicks", "1-abc")))
+
+	// a refusal of a Connection which is not set up names no reason, and is tried later
+	client, _ = newClient(t, http.StatusForbidden, `{"code":"manage.authBridge.authorityRecordRefused","params":[]}`)
+	err = client.RetireOldToken(t.Context(), 1, "web", "clicks", "1-abc")
+	assert.False(t, records.IsNotSinkToken(err))
+	assert.True(t, records.IsRefused(err))
+
+	client, got := newClient(t, http.StatusNoContent, "")
+	require.NoError(t, client.Check(t.Context(), 1, 2, []string{"in.c-web.clicks"}, records.OperationDelete, records.Proof{Bearer: "kbc_pat_x"}))
+	assert.JSONEq(t, `{"projectId":1,"branchId":2,"tableIds":["in.c-web.clicks"],"operation":"delete"}`, got.body)
+
+	client, got = newClient(t, http.StatusOK, `[{"id":9,"projectId":4,"origin":"stream-sink"}]`)
+	listed, err := client.ListAll(t.Context(), 8, 100)
+	require.NoError(t, err)
+	assert.Equal(t, 4, listed[0].ProjectID)
+	assert.Equal(t, "/manage/internal/auth-bridge/authority-records?afterId=8&allProjects=1&limit=100", got.path)
 }
 
 func TestClient_Refusals(t *testing.T) {
