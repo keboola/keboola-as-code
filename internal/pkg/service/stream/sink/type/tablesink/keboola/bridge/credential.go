@@ -28,6 +28,7 @@ type sinkRecords struct {
 type recordClient interface {
 	Create(ctx context.Context, request records.CreateRequest, proof records.Proof) (records.Record, error)
 	Revoke(ctx context.Context, recordID int) error
+	RetireOldToken(ctx context.Context, projectID int, sourceID, sinkID, oldToken string) error
 }
 
 func newSinkRecords(d dependencies, config keboolasink.RecordsConfig) (*sinkRecords, error) {
@@ -107,13 +108,22 @@ func (b *Bridge) sinkAPI(ctx context.Context, sinkKey key.SinkKey) (*keboola.Aut
 	if stored == nil {
 		return nil, serviceError.NewResourceNotFoundError("sink token", sinkKey.String(), "database")
 	}
-	token, err := stored.DecryptToken(ctx, b.tokenEncryptor, cloudencrypt.Metadata{"sink": sinkKey.String()})
+	token, err := b.storedTokenValue(ctx, *stored)
+	if err != nil {
+		return nil, err
+	}
+	return b.publicAPI.NewAuthorizedAPI(token.Token, 1*time.Minute), nil
+}
+
+// storedTokenValue decrypts a stored token, or takes the unencrypted one of a sink from before the encryption.
+func (b *Bridge) storedTokenValue(ctx context.Context, stored keboolasink.Token) (keboola.Token, error) {
+	token, err := stored.DecryptToken(ctx, b.tokenEncryptor, cloudencrypt.Metadata{"sink": stored.String()})
 	if err != nil {
 		b.logger.Errorf(ctx, "cannot decrypt token: %s", err)
 		if stored.Token == nil {
-			return nil, errors.Wrap(err, "token decryption failed and unencrypted token is missing")
+			return keboola.Token{}, errors.Wrap(err, "token decryption failed and unencrypted token is missing")
 		}
 		token = *stored.Token
 	}
-	return b.publicAPI.NewAuthorizedAPI(token.Token, 1*time.Minute), nil
+	return token, nil
 }

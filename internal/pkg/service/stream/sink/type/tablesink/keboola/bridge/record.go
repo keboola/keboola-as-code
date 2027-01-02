@@ -36,6 +36,20 @@ type SinkChange struct {
 	Activates bool
 }
 
+type recordPersonCtxKey struct{}
+
+// ContextWithRecordPerson keeps who changes sinks with the context of the request. It is not stored anywhere else: it
+// carries the credential of the person.
+func ContextWithRecordPerson(ctx context.Context, person RecordPerson) context.Context {
+	return context.WithValue(ctx, recordPersonCtxKey{}, person)
+}
+
+// RecordPersonFrom is the person of the request, nobody outside of one.
+func RecordPersonFrom(ctx context.Context) RecordPerson {
+	person, _ := ctx.Value(recordPersonCtxKey{}).(RecordPerson)
+	return person
+}
+
 type recordPlanCtxKey struct{}
 
 // recordPlan says what each prepared sink runs on after the write.
@@ -57,8 +71,8 @@ func plannedFor(ctx context.Context, sinkKey key.SinkKey) *plannedRecord {
 // it. The write, run with the returned context, stores the records in its own transaction. finish revokes the records
 // the write did not take, and is called once the write succeeded; a failed operation revokes them by its rollback.
 //
-// A sink gets a record when it has one already, or when a person with custom roles only creates it and records are
-// switched on. Every other sink goes on with a stored token.
+// A sink gets a record when it has one already, or when a person with custom roles only creates or changes it and
+// records are switched on. Every other sink goes on with a stored token.
 //
 // The caller holds the lock of the sinks of the source.
 func (b *Bridge) PrepareSinkRecords(
@@ -77,14 +91,18 @@ func (b *Bridge) PrepareSinkRecords(
 		}
 
 		var need bool
+		moves := person.CustomOnly && b.records != nil && b.config.Records.MoveEnabled
 		switch {
 		case change.New:
-			need = person.CustomOnly && b.records != nil && b.config.Records.MoveEnabled
+			need = moves
 			if !need && current != nil {
 				plan[sink.SinkKey] = &plannedRecord{}
 			}
 		case current != nil:
 			need = change.Activates || current.Ended || current.BucketID != sink.Table.Keboola.TableID.BucketID
+		default:
+			// The person may not create a token, so a stored-token sink they change moves to a record.
+			need = moves
 		}
 		if !need {
 			continue
@@ -169,7 +187,7 @@ func (b *Bridge) revokeUnused(ctx context.Context, record keboolasink.SinkRecord
 // attachRecord gives the sink its prepared record in the transaction of the write, and ends the replaced one once that
 // is committed.
 func (b *Bridge) attachRecord(
-	ctx context.Context, planned *plannedRecord, current *keboolasink.SinkRecord,
+	ctx context.Context, sinkKey key.SinkKey, planned *plannedRecord, current *keboolasink.SinkRecord,
 ) (keboola.Token, error) {
 	record := *planned.record
 	token, err := b.recordToken(ctx, record)
@@ -181,7 +199,15 @@ func (b *Bridge) attachRecord(
 	if replaced != nil && (replaced.Ended || replaced.RecordID == record.RecordID) {
 		replaced = nil
 	}
+	// The stored token of a sink which moves is given up in the same transaction, and only after the mint above.
+	stored, err := b.schema.Token().ForSink(sinkKey).GetOrNil(b.client).Do(ctx).ResultOrErr()
+	if err != nil {
+		return keboola.Token{}, err
+	}
 	op.AtomicOpCtxFrom(ctx).AddFrom(b.writeRecord(record, replaced))
+	if stored != nil {
+		op.AtomicOpCtxFrom(ctx).AddFrom(b.retireTokenOnCommit(*stored))
+	}
 	planned.attached = true
 	return token, nil
 }
@@ -209,6 +235,55 @@ func (b *Bridge) writeRecord(record keboolasink.SinkRecord, toEnd *keboolasink.S
 				b.endRecord(ctx, *toEnd)
 			}
 		})
+}
+
+// retireTokenOnCommit takes the stored token from the sink and has Connection delete it once that is committed.
+func (b *Bridge) retireTokenOnCommit(token keboolasink.Token) *op.AtomicOp[op.NoResult] {
+	old := keboolasink.OldToken{Token: token}
+	return op.Atomic(b.client, &op.NoResult{}).
+		Write(func(context.Context) op.Op {
+			return op.Txn(b.client).Then(
+				b.schema.Token().ForSink(token.SinkKey).Delete(b.client),
+				b.schema.SinkOldToken().ForToken(token.SinkKey, token.TokenID).Put(b.client, old),
+			)
+		}).
+		AddProcessor(func(ctx context.Context, result *op.Result[op.NoResult]) {
+			if result.Err() == nil {
+				b.retireToken(ctx, old)
+			}
+		})
+}
+
+// retireToken has Connection delete the old token of a sink. A failure leaves the entry in place, to be tried later
+// unless Connection says the token is not the one of the sink.
+func (b *Bridge) retireToken(ctx context.Context, old keboolasink.OldToken) {
+	if b.records == nil || old.Refused {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.config.Records.Timeout)
+	defer cancel()
+
+	entry := b.schema.SinkOldToken().ForToken(old.SinkKey, old.TokenID)
+	value, err := b.storedTokenValue(ctx, old.Token)
+	if err == nil {
+		err = b.records.client.RetireOldToken(
+			ctx, int(old.ProjectID), old.SourceID.String(), old.SinkID.String(), value.Token,
+		)
+	}
+	switch {
+	case records.IsNotSinkToken(err):
+		b.logger.Errorf(
+			ctx, `the stored token "%s" of sink "%s" is not the token of the sink and stays in the project, check it`,
+			old.TokenID, old.SinkKey,
+		)
+		old.Refused = true
+		err = entry.Put(b.client, old).Do(ctx).Err()
+	case err == nil:
+		err = entry.Delete(b.client).Do(ctx).Err()
+	}
+	if err != nil {
+		b.logger.Warnf(ctx, `cannot retire the old token of sink "%s", it is tried later: %s`, old.SinkKey, err)
+	}
 }
 
 // endRecord revokes a record which no sink runs on any more. A failure leaves the entry to be ended in place.

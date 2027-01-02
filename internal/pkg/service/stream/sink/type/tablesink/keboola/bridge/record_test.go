@@ -15,6 +15,7 @@ import (
 
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/rollback"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/utctime"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 	keboolasink "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola"
@@ -35,6 +36,18 @@ type fakeRecords struct {
 	created    []records.CreateRequest
 	revoked    []int
 	failRevoke bool
+	retired    []string
+	retireErr  error
+}
+
+func (f *fakeRecords) RetireOldToken(_ context.Context, _ int, sourceID, sinkID, oldToken string) error {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	if f.retireErr != nil {
+		return f.retireErr
+	}
+	f.retired = append(f.retired, sourceID+"/"+sinkID+":"+oldToken)
+	return nil
 }
 
 func (f *fakeRecords) Create(_ context.Context, request records.CreateRequest, proof records.Proof) (records.Record, error) {
@@ -180,6 +193,37 @@ func TestBridge_SinkRecordLifecycle(t *testing.T) {
 	rb.InvokeIfErr(ctx, &failure)
 	assert.Equal(t, []int{1, 3, 4}, connection.revoked)
 	assert.Equal(t, 2, record().RecordID)
+
+	// A person with custom roles only who enables a stored-token sink moves it: the old token goes to Connection.
+	otherKey := other.SinkKey
+	oldToken := func() *keboolasink.OldToken {
+		v, err := stored.SinkOldToken().ForToken(otherKey, "1001").GetOrNil(client).Do(ctx).ResultOrErr()
+		require.NoError(t, err)
+		return v
+	}
+	asCustomOnly := keboolaBridge.ContextWithRecordPerson(apiCtx, customOnly)
+	prepared, finish = prepare(customOnly, keboolaBridge.SinkChange{Sink: other, Activates: true})
+	require.NoError(t, defRepo.Sink().Update(otherKey, clk.Now(), by, "change", func(s definition.Sink) (definition.Sink, error) {
+		s.Name = "moved"
+		return s, nil
+	}).Do(prepared).Err())
+	finish(ctx)
+	token, err := stored.Token().ForSink(otherKey).GetOrNil(client).Do(ctx).ResultOrErr()
+	require.NoError(t, err)
+	assert.Nil(t, token)
+	assert.Equal(t, []string{"my-source/other:my-token"}, connection.retired)
+	assert.Nil(t, oldToken())
+
+	// Disabling by such a person retires the token too; one which is not the sink's stays and is not tried again.
+	third := test.NewKeboolaTableSink(key.SinkKey{SourceKey: sourceKey, SinkID: "third"})
+	require.NoError(t, defRepo.Sink().Create(&third, clk.Now(), by, "Create sink").Do(apiCtx).Err())
+	otherKey = third.SinkKey
+	connection.retireErr = &records.Error{StatusCode: http.StatusForbidden, Reason: "tokenNotSinkShape"}
+	require.NoError(t, defRepo.Sink().Disable(third.SinkKey, clk.Now(), by, "API").Do(asCustomOnly).Err())
+	oldTokenOfThird, err := stored.SinkOldToken().ForToken(third.SinkKey, "1002").GetOrNil(client).Do(ctx).ResultOrErr()
+	require.NoError(t, err)
+	require.NotNil(t, oldTokenOfThird)
+	assert.True(t, oldTokenOfThird.Refused)
 
 	// A revoke which fails leaves the entry to be ended.
 	connection.failRevoke = true

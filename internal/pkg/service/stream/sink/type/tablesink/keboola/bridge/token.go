@@ -36,6 +36,16 @@ func (b *Bridge) deleteTokenOnSinkDeactivation() {
 				}
 			}
 
+			// A person with custom roles only may not delete a token, Connection does it for the sink.
+			if b.records != nil && RecordPersonFrom(ctx).CustomOnly {
+				stored, err := b.schema.Token().ForSink(sink.SinkKey).GetOrNil(b.client).Do(ctx).ResultOrErr()
+				if err != nil || stored == nil {
+					return err
+				}
+				op.AtomicOpCtxFrom(ctx).AddFrom(b.retireTokenOnCommit(*stored))
+				return nil
+			}
+
 			api, err := b.apiProvider.APIFromContext(ctx)
 			if err != nil {
 				return err
@@ -82,7 +92,7 @@ func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definitio
 	planned := plannedFor(ctx, sink.SinkKey)
 	switch {
 	case planned != nil && planned.record != nil:
-		token, err := b.attachRecord(ctx, planned, record)
+		token, err := b.attachRecord(ctx, sink.SinkKey, planned, record)
 		if err != nil {
 			return keboola.Token{}, nil, err
 		}
@@ -124,7 +134,7 @@ func (b *Bridge) storedTokenForSink(ctx context.Context, now time.Time, sink def
 		}
 	}
 
-	// Prepare encryption metadata
+	// Prepare encryption metadata, the same as storedTokenValue uses
 	metadata := cloudencrypt.Metadata{"sink": sink.String()}
 
 	// Use token from the database, if the operation is not called from the API,
@@ -136,18 +146,8 @@ func (b *Bridge) storedTokenForSink(ctx context.Context, now time.Time, sink def
 			return keboola.Token{}, serviceError.NewResourceNotFoundError("sink token", sink.String(), "database")
 		}
 
-		// Decrypt token
-		token, err := existingToken.DecryptToken(ctx, b.tokenEncryptor, metadata)
-		if err != nil {
-			b.logger.Errorf(ctx, "cannot decrypt token: %s", err)
-			if existingToken.Token == nil {
-				return keboola.Token{}, errors.Wrap(err, "token decryption failed and unencrypted token is missing")
-			}
-			token = *existingToken.Token
-		}
-
 		// Operation is not called from the API and there is a token in the database, so we are using the token.
-		return token, nil
+		return b.storedTokenValue(ctx, *existingToken)
 	}
 
 	// Operation is called from the API (for example sink create/update), so we are creating a new token and deleting the old one,

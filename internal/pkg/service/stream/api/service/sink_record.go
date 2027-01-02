@@ -12,10 +12,6 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/records"
 )
 
-// recordPersonCtxKey holds the keboolaSinkBridge.RecordPerson of a request. It reaches the task of the request with
-// its context, and goes nowhere else: it carries the credential of the person.
-type recordPersonCtxKey struct{}
-
 // recordPerson proves the person of a request to Connection. A person with custom roles only is proven by their own
 // programmatic token; everybody else by the Storage token of the request, which is the one a sink is created with.
 func recordPerson(token keboola.Token, sent string) keboolaSinkBridge.RecordPerson {
@@ -47,8 +43,7 @@ func (s *service) withSinkRecords(
 		return err
 	}
 
-	person, _ := ctx.Value(recordPersonCtxKey{}).(keboolaSinkBridge.RecordPerson)
-	writeCtx, finish, err := s.sinks.PrepareSinkRecords(ctx, api, person, list)
+	writeCtx, finish, err := s.sinks.PrepareSinkRecords(ctx, api, keboolaSinkBridge.RecordPersonFrom(ctx), list)
 	if err != nil {
 		return err
 	}

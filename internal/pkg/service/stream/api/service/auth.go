@@ -10,6 +10,7 @@ import (
 
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	keboolaSinkBridge "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
@@ -93,7 +94,7 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 	ctx = context.WithValue(ctx, dependencies.AuthzSubjectCtxKey, dependencies.AuthzSubject(
 		pubReqScp.Request(), token.ProjectID(), tokenStr, pubReqScp.AuthzTrustedProxies(),
 	))
-	ctx = context.WithValue(ctx, recordPersonCtxKey{}, recordPerson(token, tokenStr))
+	ctx = keboolaSinkBridge.ContextWithRecordPerson(ctx, recordPerson(token, tokenStr))
 	if pubReqScp.AuthzCheckEnabled() {
 		granted, err := s.admit(ctx, pubReqScp, token, method)
 		if err != nil {

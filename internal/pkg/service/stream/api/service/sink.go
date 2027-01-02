@@ -252,7 +252,9 @@ func (s *service) UpdateSinkSettings(ctx context.Context, d dependencies.SinkReq
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Update the sink, with retries on a collision
 			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
-				return s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).RequireLock(lock).Do(ctx).Err()
+				return s.withSinkRecords(ctx, d.KeboolaProjectAPI(), s.retargetedSink(d.SinkKey(), update), func(ctx context.Context) error {
+					return s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).RequireLock(lock).Do(ctx).Err()
+				})
 			})
 			if err != nil {
 				return task.ErrResult(err)

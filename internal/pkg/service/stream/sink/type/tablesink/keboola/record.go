@@ -18,3 +18,10 @@ type SinkRecord struct {
 	// Ended is a sink which was disabled or deleted: its record is revoked, and enabling it makes a new one.
 	Ended bool `json:"ended,omitempty"`
 }
+
+// OldToken is the stored token of a sink which runs on a record or is stopped, kept until Connection has deleted it.
+type OldToken struct {
+	Token
+	// Refused is a token which Connection does not take for the one of the sink: it stays, and is not tried again.
+	Refused bool `json:"refused,omitempty"`
+}

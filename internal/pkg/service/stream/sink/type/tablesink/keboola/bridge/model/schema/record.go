@@ -18,6 +18,10 @@ type (
 	SinkRecordEnd struct {
 		etcdop.PrefixT[keboolasink.SinkRecord]
 	}
+	// SinkOldToken is an etcd prefix of the stored tokens which are to be deleted by Connection.
+	SinkOldToken struct {
+		etcdop.PrefixT[keboolasink.OldToken]
+	}
 )
 
 func forSinkRecord(s *serde.Serde) SinkRecord {
@@ -38,4 +42,12 @@ func forSinkRecordEnd(s *serde.Serde) SinkRecordEnd {
 
 func (v SinkRecordEnd) ForRecord(k key.SinkKey, recordID int) etcdop.KeyT[keboolasink.SinkRecord] {
 	return v.Add(k.String()).Key(strconv.Itoa(recordID))
+}
+
+func forSinkOldToken(s *serde.Serde) SinkOldToken {
+	return SinkOldToken{PrefixT: etcdop.NewTypedPrefix[keboolasink.OldToken]("storage/keboola/sink-old-token", s)}
+}
+
+func (v SinkOldToken) ForToken(k key.SinkKey, tokenID string) etcdop.KeyT[keboolasink.OldToken] {
+	return v.Add(k.String()).Key(tokenID)
 }
