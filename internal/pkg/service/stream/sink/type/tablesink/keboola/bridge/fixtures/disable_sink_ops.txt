@@ -3,6 +3,8 @@
   ➡️  THEN:
   001 ➡️  GET "definition/sink/active/123/456/my-source/my-sink"
 ✔️  TXN | succeeded: true
+➡️  GET "storage/keboola/sink-record/123/456/my-source/my-sink"
+✔️  GET "storage/keboola/sink-record/123/456/my-source/my-sink" | count: 0
 
 // READ: files from the sink and the Storage API token
 ➡️  TXN

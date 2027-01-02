@@ -46,12 +46,6 @@ func (b *Bridge) uploadSlice(ctx context.Context, volume *diskreader.Volume, sli
 		}
 	}()
 
-	// Get authorization token
-	existingToken, err := b.schema.Token().ForSink(slice.SinkKey).GetOrErr(b.client).Do(ctx).ResultOrErr()
-	if err != nil {
-		return err
-	}
-
 	// Get file details to check expiration before decryption
 	keboolaFile, err := b.schema.File().ForFile(slice.FileKey).GetOrErr(b.client).Do(ctx).ResultOrErr()
 	if err != nil {
@@ -69,24 +63,16 @@ func (b *Bridge) uploadSlice(ctx context.Context, volume *diskreader.Volume, sli
 		))
 	}
 
-	// Prepare encryption metadata
-	metadata := cloudencrypt.Metadata{"sink": slice.SinkKey.String()}
-
-	// Decrypt token
-	token, err := existingToken.DecryptToken(ctx, b.tokenEncryptor, metadata)
+	api, err := b.sinkAPI(ctx, slice.SinkKey)
 	if err != nil {
-		b.logger.Errorf(ctx, "cannot decrypt token: %s", err)
-		if existingToken.Token == nil {
-			return errors.Wrap(err, "token decryption failed and unencrypted token is missing")
-		}
-		token = *existingToken.Token
+		return err
 	}
 
 	// Error when sending the event is not a fatal error
 	defer func() {
 		ctx, cancel := context.WithTimeoutCause(ctx, b.config.EventSendTimeout, errors.New("slice upload event timeout"))
 		// We do not want to return err when send upload slice fails
-		uErr := b.SendSliceUploadEvent(ctx, b.publicAPI.NewAuthorizedAPI(token.Token, 1*time.Minute), time.Since(start), &err, slice.SliceKey, stats)
+		uErr := b.SendSliceUploadEvent(ctx, api, time.Since(start), &err, slice.SliceKey, stats)
 		cancel()
 		if uErr != nil {
 			b.logger.Warnf(ctx, "unable to send slice upload event: %v", uErr)

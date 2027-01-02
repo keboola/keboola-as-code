@@ -18,12 +18,13 @@ type RecordsConfig struct {
 	KubernetesTokenPath string        `configKey:"kubernetesTokenPath" configUsage:"Path to a projected Kubernetes ServiceAccount token for the authority records of sinks; empty disables them." validate:"required_if=MoveEnabled true"`
 	MoveEnabled         bool          `configKey:"moveEnabled" configUsage:"Give a sink without an authority record one. A sink which has a record keeps using it when off."`
 	Timeout             time.Duration `configKey:"timeout" configUsage:"Timeout of one call to Connection about the records of sinks." validate:"required"`
+	RefreshBefore       time.Duration `configKey:"refreshBefore" configUsage:"A minted token is replaced this long before it expires; longer than the longest upload or load." validate:"required"`
 }
 
 func NewConfig() Config {
 	return Config{
 		EventSendTimeout: 30 * time.Second,
 		JobLimit:         2,
-		Records:          RecordsConfig{Timeout: 30 * time.Second},
+		Records:          RecordsConfig{Timeout: 30 * time.Second, RefreshBefore: time.Hour},
 	}
 }

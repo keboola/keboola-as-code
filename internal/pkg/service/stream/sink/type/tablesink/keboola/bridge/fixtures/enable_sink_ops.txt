@@ -9,6 +9,8 @@
   ➡️  THEN:
   001 ➡️  GET "definition/source/active/123/456/my-source"
 ✔️  TXN | succeeded: true
+➡️  GET "storage/keboola/sink-record/123/456/my-source/my-sink"
+✔️  GET "storage/keboola/sink-record/123/456/my-source/my-sink" | count: 0
 
 // READ: the Storage API token
 ➡️  GET "storage/keboola/secret/token/123/456/my-source/my-sink"

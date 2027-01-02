@@ -146,12 +146,6 @@ func (b *Bridge) deleteCredentialsOnFileDelete() {
 func (b *Bridge) importFile(ctx context.Context, file plugin.File, stats statistics.Value) error {
 	start := b.clock.Now()
 
-	// Get authorization token
-	existingToken, err := b.schema.Token().ForSink(file.SinkKey).GetOrErr(b.client).Do(ctx).ResultOrErr()
-	if err != nil {
-		return err
-	}
-
 	// Get file details
 	keboolaFile, err := b.schema.File().ForFile(file.FileKey).GetOrErr(b.client).Do(ctx).ResultOrErr()
 	if err != nil {
@@ -169,21 +163,10 @@ func (b *Bridge) importFile(ctx context.Context, file plugin.File, stats statist
 		attribute.String("stagingFile.ID", fileKey.FileID.String()),
 	)
 
-	// Prepare encryption metadata
-	metadata := cloudencrypt.Metadata{"sink": file.SinkKey.String()}
-
-	// Decrypt token
-	token, err := existingToken.DecryptToken(ctx, b.tokenEncryptor, metadata)
+	api, err := b.sinkAPI(ctx, file.SinkKey)
 	if err != nil {
-		b.logger.Errorf(ctx, "cannot decrypt token: %s", err)
-		if existingToken.Token == nil {
-			return errors.Wrap(err, "token decryption failed and unencrypted token is missing")
-		}
-		token = *existingToken.Token
+		return err
 	}
-
-	// Authorized API
-	api := b.publicAPI.NewAuthorizedAPI(token.Token, 1*time.Minute)
 
 	// Skip import if the file is empty.
 	// The state is anyway switched to the FileImported by the operator.

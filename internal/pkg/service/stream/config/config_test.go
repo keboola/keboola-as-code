@@ -154,6 +154,8 @@ sink:
                 moveEnabled: false
                 # Timeout of one call to Connection about the records of sinks. Validation rules: required
                 timeout: 30s
+                # A minted token is replaced this long before it expires; longer than the longest upload or load. Validation rules: required
+                refreshBefore: 1h0m0s
 storage:
     # Mounted volumes path, each volume is in "{type}/{label}" subdir. Validation rules: required
     volumesPath: ""

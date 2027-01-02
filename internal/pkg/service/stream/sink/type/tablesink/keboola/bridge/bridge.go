@@ -57,6 +57,7 @@ type Bridge struct {
 	keboolaBridgeRepository *keboolaBridgeRepo.Repository
 	locks                   *distlock.Provider
 	tokenEncryptor          *cloudencrypt.GenericEncryptor[keboola.Token]
+	records                 *sinkRecords
 	credentialsEncryptor    *cloudencrypt.GenericEncryptor[keboola.FileUploadCredentials]
 	jobs                    *etcdop.MirrorMap[bridgeModel.Job, bridgeModel.JobKey, *jobData]
 
@@ -81,6 +82,7 @@ type dependencies interface {
 	DistributedLockProvider() *distlock.Provider
 	Encryptor() cloudencrypt.Encryptor
 	Telemetry() telemetry.Telemetry
+	StorageAPIHost() string
 	WatchTelemetryInterval() time.Duration
 }
 
@@ -122,6 +124,14 @@ func New(d dependencies, apiProvider apiProvider, config keboolasink.Config) (*B
 		credentialsEncryptor:    credentialsEncryptor,
 		getBucketOnce:           &singleflight.Group{},
 		createBucketOnce:        &singleflight.Group{},
+	}
+
+	if config.Records.KubernetesTokenPath != "" {
+		sinkRecords, err := newSinkRecords(d, config.Records)
+		if err != nil {
+			return nil, err
+		}
+		b.records = sinkRecords
 	}
 
 	b.setupOnFileOpen()

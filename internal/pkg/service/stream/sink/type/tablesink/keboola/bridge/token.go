@@ -22,6 +22,11 @@ import (
 func (b *Bridge) deleteTokenOnSinkDeactivation() {
 	b.plugins.Collection().OnSinkDeactivation(func(ctx context.Context, now time.Time, by definition.By, original, sink *definition.Sink) error {
 		if b.isKeboolaTableSink(sink) {
+			only, err := b.runsOnRecordOnly(ctx, sink.SinkKey)
+			if err != nil || only {
+				return err
+			}
+
 			api, err := b.apiProvider.APIFromContext(ctx)
 			if err != nil {
 				return err
@@ -31,6 +36,18 @@ func (b *Bridge) deleteTokenOnSinkDeactivation() {
 		}
 		return nil
 	})
+}
+
+func (b *Bridge) runsOnRecordOnly(ctx context.Context, sinkKey key.SinkKey) (bool, error) {
+	record, err := b.sinkRecord(ctx, sinkKey)
+	if err != nil || record == nil {
+		return false, err
+	}
+	var stored *keboolasink.Token
+	if err := b.schema.Token().ForSink(sinkKey).GetOrNil(b.client).WithResultTo(&stored).Do(ctx).Err(); err != nil {
+		return false, err
+	}
+	return stored == nil, nil
 }
 
 func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey) *op.AtomicOp[op.NoResult] {
@@ -59,6 +76,19 @@ func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey) *o
 }
 
 func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definition.Sink) (keboola.Token, error) {
+	record, err := b.sinkRecord(ctx, sink.SinkKey)
+	if err != nil {
+		return keboola.Token{}, err
+	}
+	if record != nil {
+		if record.BucketID != sink.Table.Keboola.TableID.BucketID {
+			return keboola.Token{}, serviceError.NewBadRequestError(
+				errors.New("the target bucket of a sink which runs on an authority record cannot be changed"),
+			)
+		}
+		return b.recordToken(ctx, *record)
+	}
+
 	// Get token from database, if any.
 	// The token is scoped to the sink bucket,
 	// but an API operation can modify the target bucket,

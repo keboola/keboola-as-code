@@ -6,9 +6,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
-	"time"
 
-	"github.com/keboola/go-cloud-encrypt/pkg/cloudencrypt"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	"go.opentelemetry.io/otel/attribute"
 
@@ -75,28 +73,14 @@ func (b *Bridge) CleanJob(ctx context.Context, job model.Job) (err error, delete
 		return err, false
 	}
 
-	existingToken, err := b.schema.Token().ForSink(job.SinkKey).GetOrErr(b.client).Do(ctx).ResultOrErr()
+	api, err := b.sinkAPI(ctx, job.SinkKey)
 	if err != nil {
-		b.logger.Warnf(ctx, "cannot get token for sink, already deleted: %s", err.Error())
+		b.logger.Warnf(ctx, "cannot get the credential of the sink, job is not checked: %s", err.Error())
 		return nil, false
-	}
-
-	// Prepare encryption metadata
-	metadata := cloudencrypt.Metadata{"sink": job.SinkKey.String()}
-
-	// Decrypt token
-	token, err := existingToken.DecryptToken(ctx, b.tokenEncryptor, metadata)
-	if err != nil {
-		b.logger.Errorf(ctx, "cannot decrypt token: %s", err)
-		if existingToken.Token == nil {
-			return errors.Wrap(err, "token decryption failed and unencrypted token is missing"), false
-		}
-		token = *existingToken.Token
 	}
 
 	// Get job details from storage API
 	id := int(id64)
-	api := b.publicAPI.NewAuthorizedAPI(token.Token, 1*time.Minute)
 	var jobStatus *keboola.StorageJob
 	jobStatus, err = api.GetStorageJobRequest(keboola.StorageJobKey{ID: keboola.StorageJobID(id)}).Send(ctx)
 	if err != nil {
