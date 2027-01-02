@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,4 +118,30 @@ func TestClient_Refusals(t *testing.T) {
 	// A redirect is not followed, so the credentials reach no other address.
 	client, _ = newClient(t, http.StatusTemporaryRedirect, "")
 	require.Error(t, client.Revoke(t.Context(), 7))
+}
+
+// A redirect would carry the credentials of the pod and of the person to another address, so none is followed.
+func TestClient_FollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+
+	var followed atomic.Bool
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		followed.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(elsewhere.Close)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(server.Close)
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenPath, []byte("pod-token"), 0o600))
+	client, err := records.NewClient(server.URL, tokenPath, 10*time.Second)
+	require.NoError(t, err)
+
+	err = client.Check(t.Context(), 1, 2, []string{"in.c-web.clicks"}, records.OperationUse, records.Proof{Bearer: "kbc_pat_x"})
+	var apiErr *records.Error
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusTemporaryRedirect, apiErr.StatusCode)
+	assert.False(t, followed.Load())
 }

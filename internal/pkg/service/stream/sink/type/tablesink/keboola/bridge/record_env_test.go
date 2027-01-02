@@ -123,24 +123,6 @@ func (e *recordEnv) record(id key.SinkID) *keboolasink.SinkRecord {
 	return record
 }
 
-func (e *recordEnv) storedToken(id key.SinkID) *keboolasink.Token {
-	e.t.Helper()
-	token, err := schema.New(e.d.EtcdSerde()).Token().ForSink(e.sinkKey(id)).
-		GetOrNil(e.mocked.TestEtcdClient()).Do(e.ctx).ResultOrErr()
-	require.NoError(e.t, err)
-	return token
-}
-
-// storageCalls is the number of requests Storage got with the method.
-func (e *recordEnv) storageCalls(method string) (n int) {
-	for call, count := range e.transport.GetCallCountInfo() {
-		if len(call) > len(method) && call[:len(method)] == method {
-			n += count
-		}
-	}
-	return n
-}
-
 func (e *recordEnv) tokenCreates() int {
 	return e.transport.GetCallCountInfo()[http.MethodPost+" =~/v2/storage/tokens$"]
 }
