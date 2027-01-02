@@ -44,13 +44,13 @@ func (b *Bridge) setupOnFileOpen() {
 		}
 
 		// Get token from the database, or create a new one.
-		token, err := b.tokenForSink(ctx, now, sink)
+		token, publicAPI, err := b.tokenForSink(ctx, now, sink)
 		if err != nil {
 			return err
 		}
 
 		// Following API operations are always called using the limited token - scoped to the bucket.
-		api := b.publicAPI.NewAuthorizedAPI(token.Token, 1*time.Minute)
+		api := publicAPI.NewAuthorizedAPI(token.Token, 1*time.Minute)
 		ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", token.ID))
 
 		// Create table if not exists

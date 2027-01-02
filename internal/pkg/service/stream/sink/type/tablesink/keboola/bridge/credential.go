@@ -18,9 +18,16 @@ import (
 
 // sinkRecords is what a sink with an authority record runs with.
 type sinkRecords struct {
+	client recordClient
 	tokens *records.Provider
 	// api carries a minted token, so its HTTP client never dumps what it sends.
 	api *keboola.PublicAPI
+}
+
+// recordClient is what the lifecycle of records asks of Connection.
+type recordClient interface {
+	Create(ctx context.Context, request records.CreateRequest, proof records.Proof) (records.Record, error)
+	Revoke(ctx context.Context, recordID int) error
 }
 
 func newSinkRecords(d dependencies, config keboolasink.RecordsConfig) (*sinkRecords, error) {
@@ -43,6 +50,7 @@ func newSinkRecords(d dependencies, config keboolasink.RecordsConfig) (*sinkReco
 	}
 
 	return &sinkRecords{
+		client: client,
 		tokens: records.NewProvider(client, d.Clock(), config.RefreshBefore),
 		api:    keboola.NewPublicAPIFromIndex(d.StorageAPIHost(), index, keboola.WithClient(&httpClient)),
 	}, nil
@@ -60,7 +68,18 @@ func (b *Bridge) recordToken(ctx context.Context, record keboolasink.SinkRecord)
 	if b.records == nil {
 		return keboola.Token{}, errors.Errorf(`sink "%s" runs on an authority record, which is not configured`, record.SinkKey)
 	}
+	if record.Ended {
+		return keboola.Token{}, serviceError.NewBadRequestError(
+			errors.Errorf(`sink "%s" is stopped, enable it again`, record.SinkKey),
+		)
+	}
 	minted, err := b.records.tokens.Token(ctx, int(record.ProjectID), record.RecordID)
+	if records.IsBucketGone(err) {
+		return keboola.Token{}, serviceError.NewBadRequestError(errors.Errorf(
+			`the bucket "%s" of sink "%s" has been deleted, and a restored bucket is a new one for the sink: disable the sink and enable it again`,
+			record.BucketID, record.SinkKey,
+		))
+	}
 	if err != nil {
 		return keboola.Token{}, errors.Errorf(`cannot get a token of the authority record of sink "%s": %w`, record.SinkKey, err)
 	}

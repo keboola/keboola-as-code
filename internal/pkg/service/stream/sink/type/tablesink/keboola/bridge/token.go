@@ -22,9 +22,18 @@ import (
 func (b *Bridge) deleteTokenOnSinkDeactivation() {
 	b.plugins.Collection().OnSinkDeactivation(func(ctx context.Context, now time.Time, by definition.By, original, sink *definition.Sink) error {
 		if b.isKeboolaTableSink(sink) {
-			only, err := b.runsOnRecordOnly(ctx, sink.SinkKey)
-			if err != nil || only {
+			record, err := b.sinkRecord(ctx, sink.SinkKey)
+			if err != nil {
 				return err
+			}
+			if record != nil {
+				if !record.Ended {
+					op.AtomicOpCtxFrom(ctx).AddFrom(b.endRecordOnCommit(*record))
+				}
+				stored, err := b.schema.Token().ForSink(sink.SinkKey).GetOrNil(b.client).Do(ctx).ResultOrErr()
+				if err != nil || stored == nil {
+					return err
+				}
 			}
 
 			api, err := b.apiProvider.APIFromContext(ctx)
@@ -36,18 +45,6 @@ func (b *Bridge) deleteTokenOnSinkDeactivation() {
 		}
 		return nil
 	})
-}
-
-func (b *Bridge) runsOnRecordOnly(ctx context.Context, sinkKey key.SinkKey) (bool, error) {
-	record, err := b.sinkRecord(ctx, sinkKey)
-	if err != nil || record == nil {
-		return false, err
-	}
-	var stored *keboolasink.Token
-	if err := b.schema.Token().ForSink(sinkKey).GetOrNil(b.client).WithResultTo(&stored).Do(ctx).Err(); err != nil {
-		return false, err
-	}
-	return stored == nil, nil
 }
 
 func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey) *op.AtomicOp[op.NoResult] {
@@ -75,19 +72,45 @@ func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey) *o
 		})
 }
 
-func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definition.Sink) (keboola.Token, error) {
+// tokenForSink returns the token a file of the sink is opened with, and the Storage API which may carry it.
+func (b *Bridge) tokenForSink(ctx context.Context, now time.Time, sink definition.Sink) (keboola.Token, *keboola.PublicAPI, error) {
 	record, err := b.sinkRecord(ctx, sink.SinkKey)
 	if err != nil {
-		return keboola.Token{}, err
+		return keboola.Token{}, nil, err
 	}
-	if record != nil {
+
+	planned := plannedFor(ctx, sink.SinkKey)
+	switch {
+	case planned != nil && planned.record != nil:
+		token, err := b.attachRecord(ctx, planned, record)
+		if err != nil {
+			return keboola.Token{}, nil, err
+		}
+		return token, b.records.api, nil
+	case planned != nil:
+		// A new sink with the key of a deleted one starts over.
+		op.AtomicOpCtxFrom(ctx).Write(func(context.Context) op.Op {
+			return b.schema.SinkRecord().ForSink(sink.SinkKey).Delete(b.client)
+		})
+	case record != nil:
 		if record.BucketID != sink.Table.Keboola.TableID.BucketID {
-			return keboola.Token{}, serviceError.NewBadRequestError(
-				errors.New("the target bucket of a sink which runs on an authority record cannot be changed"),
+			return keboola.Token{}, nil, serviceError.NewBadRequestError(
+				errors.New("the target bucket of this sink, which runs on an authority record, cannot be changed by this operation"),
 			)
 		}
-		return b.recordToken(ctx, *record)
+		token, err := b.recordToken(ctx, *record)
+		if err != nil {
+			return keboola.Token{}, nil, err
+		}
+		return token, b.records.api, nil
 	}
+
+	token, err := b.storedTokenForSink(ctx, now, sink)
+	return token, b.publicAPI, err
+}
+
+// storedTokenForSink returns the Storage token which is kept for a sink without a record.
+func (b *Bridge) storedTokenForSink(ctx context.Context, now time.Time, sink definition.Sink) (keboola.Token, error) {
 
 	// Get token from database, if any.
 	// The token is scoped to the sink bucket,

@@ -93,6 +93,7 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 	ctx = context.WithValue(ctx, dependencies.AuthzSubjectCtxKey, dependencies.AuthzSubject(
 		pubReqScp.Request(), token.ProjectID(), tokenStr, pubReqScp.AuthzTrustedProxies(),
 	))
+	ctx = context.WithValue(ctx, recordPersonCtxKey{}, recordPerson(token, tokenStr))
 	if pubReqScp.AuthzCheckEnabled() {
 		granted, err := s.admit(ctx, pubReqScp, token, method)
 		if err != nil {

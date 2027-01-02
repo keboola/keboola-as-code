@@ -19,6 +19,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	keboolaSinkBridge "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/model"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
@@ -48,7 +49,12 @@ func (s *service) CreateSink(ctx context.Context, d dependencies.SourceRequestSc
 		ObjectKey: sink.SinkKey,
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			err := s.withSinksLock(ctx, sink.SourceKey, func(lock *etcdop.Mutex) error {
-				return s.definition.Sink().Create(&sink, s.clock.Now(), d.RequestUser(), "New sink.").RequireLock(lock).Do(ctx).Err()
+				changes := func(context.Context) ([]keboolaSinkBridge.SinkChange, error) {
+					return []keboolaSinkBridge.SinkChange{{Sink: sink, New: true}}, nil
+				}
+				return s.withSinkRecords(ctx, d.KeboolaProjectAPI(), changes, func(ctx context.Context) error {
+					return s.definition.Sink().Create(&sink, s.clock.Now(), d.RequestUser(), "New sink.").RequireLock(lock).Do(ctx).Err()
+				})
 			})
 			if err != nil {
 				return task.ErrResult(err)
@@ -143,7 +149,9 @@ func (s *service) UpdateSink(ctx context.Context, d dependencies.SinkRequestScop
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Update the sink, with retries on a collision
 			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
-				return s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).RequireLock(lock).Do(ctx).Err()
+				return s.withSinkRecords(ctx, d.KeboolaProjectAPI(), s.retargetedSink(d.SinkKey(), update), func(ctx context.Context) error {
+					return s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).RequireLock(lock).Do(ctx).Err()
+				})
 			})
 			if err != nil {
 				return task.ErrResult(err)
@@ -406,7 +414,9 @@ func (s *service) EnableSink(ctx context.Context, d dependencies.SinkRequestScop
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
-				return s.definition.Sink().Enable(d.SinkKey(), d.Clock().Now(), d.RequestUser()).RequireLock(lock).Do(ctx).Err()
+				return s.withSinkRecords(ctx, d.KeboolaProjectAPI(), s.enabledSink(d.SinkKey()), func(ctx context.Context) error {
+					return s.definition.Sink().Enable(d.SinkKey(), d.Clock().Now(), d.RequestUser()).RequireLock(lock).Do(ctx).Err()
+				})
 			})
 			if err != nil {
 				return task.ErrResult(err)
@@ -444,7 +454,9 @@ func (s *service) UndeleteSink(ctx context.Context, scope dependencies.SinkReque
 		ObjectKey: scope.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			err := s.withSinksLock(ctx, scope.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
-				return s.definition.Sink().Undelete(scope.SinkKey(), scope.Clock().Now(), scope.RequestUser()).RequireLock(lock).Do(ctx).Err()
+				return s.withSinkRecords(ctx, scope.KeboolaProjectAPI(), s.undeletedSink(scope.SinkKey()), func(ctx context.Context) error {
+					return s.definition.Sink().Undelete(scope.SinkKey(), scope.Clock().Now(), scope.RequestUser()).RequireLock(lock).Do(ctx).Err()
+				})
 			})
 			if err != nil {
 				return task.ErrResult(err)
@@ -506,7 +518,9 @@ func (s *service) RollbackSinkVersion(ctx context.Context, scope dependencies.Si
 		ObjectKey: scope.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			err := s.withSinksLock(ctx, scope.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
-				return s.definition.Sink().RollbackVersion(scope.SinkKey(), s.clock.Now(), scope.RequestUser(), payload.VersionNumber).RequireLock(lock).Do(ctx).Err()
+				return s.withSinkRecords(ctx, scope.KeboolaProjectAPI(), s.rolledBackSink(scope.SinkKey(), payload.VersionNumber), func(ctx context.Context) error {
+					return s.definition.Sink().RollbackVersion(scope.SinkKey(), s.clock.Now(), scope.RequestUser(), payload.VersionNumber).RequireLock(lock).Do(ctx).Err()
+				})
 			})
 			if err != nil {
 				return task.ErrResult(err)

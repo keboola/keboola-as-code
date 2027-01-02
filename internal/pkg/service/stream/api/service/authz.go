@@ -241,6 +241,7 @@ func (s *service) writeSource(
 	source key.SourceKey,
 	change string,
 	write *op.AtomicOp[definition.Source],
+	sinkRecords ...sinkRecordsOfWrite,
 ) (result definition.Source, err error) {
 	err = s.withSinksLock(ctx, source, func(lock *etcdop.Mutex) error {
 		if change != "" {
@@ -248,8 +249,15 @@ func (s *service) writeSource(
 				return err
 			}
 		}
-		result, err = write.RequireLock(lock).Do(ctx).ResultOrErr()
-		return err
+		run := func(ctx context.Context) error {
+			result, err = write.RequireLock(lock).Do(ctx).ResultOrErr()
+			return err
+		}
+		// at most one: the sinks the write opens files for
+		for _, needed := range sinkRecords {
+			return s.withSinkRecords(ctx, needed.api, needed.changes, run)
+		}
+		return run(ctx)
 	})
 	return result, err
 }

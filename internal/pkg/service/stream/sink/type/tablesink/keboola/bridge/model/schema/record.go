@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"strconv"
+
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/serde"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
@@ -12,6 +14,10 @@ type (
 	SinkRecord struct {
 		etcdop.PrefixT[keboolasink.SinkRecord]
 	}
+	// SinkRecordEnd is an etcd prefix of the records which no sink runs on any more and which are not revoked yet.
+	SinkRecordEnd struct {
+		etcdop.PrefixT[keboolasink.SinkRecord]
+	}
 )
 
 func forSinkRecord(s *serde.Serde) SinkRecord {
@@ -20,4 +26,16 @@ func forSinkRecord(s *serde.Serde) SinkRecord {
 
 func (v SinkRecord) ForSink(k key.SinkKey) etcdop.KeyT[keboolasink.SinkRecord] {
 	return v.Key(k.String())
+}
+
+func (v SinkRecord) InSource(k key.SourceKey) etcdop.PrefixT[keboolasink.SinkRecord] {
+	return v.Add(k.String())
+}
+
+func forSinkRecordEnd(s *serde.Serde) SinkRecordEnd {
+	return SinkRecordEnd{PrefixT: etcdop.NewTypedPrefix[keboolasink.SinkRecord]("storage/keboola/sink-record-end", s)}
+}
+
+func (v SinkRecordEnd) ForRecord(k key.SinkKey, recordID int) etcdop.KeyT[keboolasink.SinkRecord] {
+	return v.Add(k.String()).Key(strconv.Itoa(recordID))
 }

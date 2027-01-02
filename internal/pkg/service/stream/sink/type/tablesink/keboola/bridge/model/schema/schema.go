@@ -3,21 +3,27 @@ package schema
 import "github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/serde"
 
 type Schema struct {
-	token      Token
-	file       File
-	sinkRecord SinkRecord
+	token         Token
+	file          File
+	sinkRecord    SinkRecord
+	sinkRecordEnd SinkRecordEnd
 }
 
 func New(s *serde.Serde) Schema {
 	return Schema{
-		token:      forToken(s),
-		file:       forFile(s),
-		sinkRecord: forSinkRecord(s),
+		token:         forToken(s),
+		file:          forFile(s),
+		sinkRecord:    forSinkRecord(s),
+		sinkRecordEnd: forSinkRecordEnd(s),
 	}
 }
 
 func (s Schema) Token() Token {
 	return s.token
+}
+
+func (s Schema) SinkRecordEnd() SinkRecordEnd {
+	return s.sinkRecordEnd
 }
 
 func (s Schema) SinkRecord() SinkRecord {

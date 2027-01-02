@@ -366,6 +366,9 @@ func (s *service) purgeSourceDefinitions(ctx context.Context, k key.SourceKey) e
 	if err := s.definition.Sink().PurgeAllFrom(k).Do(ctx).Err(); err != nil {
 		return err
 	}
+	if err := s.sinks.PurgeSinkRecords(ctx, k); err != nil {
+		return err
+	}
 	return s.definition.Source().Purge(k).Do(ctx).Err()
 }
 
@@ -669,7 +672,8 @@ func (s *service) EnableSource(ctx context.Context, d dependencies.SourceRequest
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			start := time.Now()
 			write := s.definition.Source().Enable(d.SourceKey(), d.Clock().Now(), d.RequestUser())
-			source, err := s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), "an enable", write)
+			needed := sinkRecordsOfWrite{api: d.KeboolaProjectAPI(), changes: s.sinksEnabledWithSource(d.SourceKey())}
+			source, err := s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), "an enable", write, needed)
 			formatMsg := func(err error) string {
 				if err != nil {
 					return "Source enable failed."
@@ -780,7 +784,8 @@ func (s *service) UndeleteSource(ctx context.Context, scope dependencies.SourceR
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			start := time.Now()
 			write := s.definition.Source().Undelete(scope.SourceKey(), scope.Clock().Now(), scope.RequestUser())
-			source, err := s.writeSource(ctx, scope.StorageAPIToken(), scope.SourceKey(), "an undelete", write)
+			needed := sinkRecordsOfWrite{api: scope.KeboolaProjectAPI(), changes: s.sinksUndeletedWithSource(scope.SourceKey())}
+			source, err := s.writeSource(ctx, scope.StorageAPIToken(), scope.SourceKey(), "an undelete", write, needed)
 			formatMsg := func(err error) string {
 				if err != nil {
 					return "Source undelete failed."

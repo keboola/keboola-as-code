@@ -1,0 +1,237 @@
+package bridge
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
+
+	"github.com/keboola/keboola-as-code/internal/pkg/idgenerator"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/op"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/rollback"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
+	keboolasink "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/records"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
+)
+
+const holderKeyNonce = 32
+
+// RecordPerson is who changes sinks, as the records of sinks see them.
+type RecordPerson struct {
+	// Proof is sent to Connection with the request for a record. It is never stored or logged.
+	Proof records.Proof
+	// CustomOnly is a person who has custom roles only: a sink they create runs on a record.
+	CustomOnly bool
+}
+
+// SinkChange is a sink a write will open a file for.
+type SinkChange struct {
+	// Sink is the sink as it will be after the write.
+	Sink definition.Sink
+	// New marks a sink which is being created.
+	New bool
+	// Activates marks a write which enables or undeletes the sink.
+	Activates bool
+}
+
+type recordPlanCtxKey struct{}
+
+// recordPlan says what each prepared sink runs on after the write.
+type recordPlan map[key.SinkKey]*plannedRecord
+
+type plannedRecord struct {
+	// record is nil for a sink which goes on with a stored token and leaves the record of a deleted sink behind.
+	record *keboolasink.SinkRecord
+	// attached is set once the write takes the record.
+	attached bool
+}
+
+func plannedFor(ctx context.Context, sinkKey key.SinkKey) *plannedRecord {
+	plan, _ := ctx.Value(recordPlanCtxKey{}).(recordPlan)
+	return plan[sinkKey]
+}
+
+// PrepareSinkRecords creates the records which a write of the sinks needs, before the write, as the person who asks for
+// it. The write, run with the returned context, stores the records in its own transaction. finish revokes the records
+// the write did not take, and is called once the write succeeded; a failed operation revokes them by its rollback.
+//
+// A sink gets a record when it has one already, or when a person with custom roles only creates it and records are
+// switched on. Every other sink goes on with a stored token.
+//
+// The caller holds the lock of the sinks of the source.
+func (b *Bridge) PrepareSinkRecords(
+	ctx context.Context, api *keboola.AuthorizedAPI, person RecordPerson, changes []SinkChange,
+) (context.Context, func(context.Context), error) {
+	plan := recordPlan{}
+	for _, change := range changes {
+		sink := change.Sink
+		if !b.isKeboolaTableSink(&sink) {
+			continue
+		}
+
+		current, err := b.sinkRecord(ctx, sink.SinkKey)
+		if err != nil {
+			return ctx, nil, err
+		}
+
+		var need bool
+		switch {
+		case change.New:
+			need = person.CustomOnly && b.records != nil && b.config.Records.MoveEnabled
+			if !need && current != nil {
+				plan[sink.SinkKey] = &plannedRecord{}
+			}
+		case current != nil:
+			need = change.Activates || current.Ended || current.BucketID != sink.Table.Keboola.TableID.BucketID
+		}
+		if !need {
+			continue
+		}
+
+		record, err := b.createRecord(ctx, api, person, sink)
+		if err != nil {
+			return ctx, nil, err
+		}
+		plan[sink.SinkKey] = &plannedRecord{record: &record}
+	}
+
+	finish := func(ctx context.Context) {
+		for _, planned := range plan {
+			if planned.record != nil && !planned.attached {
+				if err := b.revokeUnused(ctx, *planned.record); err != nil {
+					b.logger.Warnf(ctx, `cannot revoke the unused record of sink "%s": %s`, planned.record.SinkKey, err)
+				}
+			}
+		}
+	}
+
+	return context.WithValue(ctx, recordPlanCtxKey{}, plan), finish, nil
+}
+
+// createRecord creates the bucket and the table as the person, so Storage decides whether they may, and then the record.
+func (b *Bridge) createRecord(
+	ctx context.Context, api *keboola.AuthorizedAPI, person RecordPerson, sink definition.Sink,
+) (keboolasink.SinkRecord, error) {
+	if b.records == nil {
+		return keboolasink.SinkRecord{}, errors.Errorf(`sink "%s" runs on an authority record, which is not configured`, sink.SinkKey)
+	}
+
+	tableKey := keboola.TableKey{BranchID: sink.BranchID, TableID: sink.Table.Keboola.TableID}
+	if err := b.ensureBucketExists(ctx, api, tableKey.BucketKey()); err != nil {
+		return keboolasink.SinkRecord{}, err
+	}
+	if err := b.ensureTableExists(ctx, api, tableKey, sink); err != nil {
+		return keboolasink.SinkRecord{}, err
+	}
+
+	request := records.CreateRequest{
+		ProjectID: int(sink.ProjectID),
+		BranchID:  int(sink.BranchID),
+		SourceID:  sink.SourceID.String(),
+		SinkID:    sink.SinkID.String(),
+		TableID:   sink.Table.Keboola.TableID.String(),
+		HolderKey: fmt.Sprintf("%s/%s", sink.SinkKey, idgenerator.Random(holderKeyNonce)),
+	}
+	created, err := b.records.client.Create(ctx, request, person.Proof)
+	// A lost answer is asked again under the same key, which answers the record the first call made.
+	if err != nil && !records.IsRefused(err) && ctx.Err() == nil {
+		created, err = b.records.client.Create(ctx, request, person.Proof)
+	}
+	if err != nil {
+		return keboolasink.SinkRecord{}, errors.Errorf(`cannot create the authority record of sink "%s": %w`, sink.SinkKey, err)
+	}
+
+	record := keboolasink.SinkRecord{SinkKey: sink.SinkKey, RecordID: created.ID, BucketID: sink.Table.Keboola.TableID.BucketID}
+	rollback.FromContext(ctx).Add(func(ctx context.Context) error {
+		return b.revokeUnused(ctx, record)
+	})
+	return record, nil
+}
+
+// revokeUnused ends a record which was prepared and is not the record of its sink. An operation which failed may have
+// been written all the same, so the sink is asked first; when it cannot be, the record stays for the clean-up.
+func (b *Bridge) revokeUnused(ctx context.Context, record keboolasink.SinkRecord) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.config.Records.Timeout)
+	defer cancel()
+
+	current, err := b.sinkRecord(ctx, record.SinkKey)
+	if err != nil {
+		return err
+	}
+	if current != nil && current.RecordID == record.RecordID {
+		return nil
+	}
+	return b.records.client.Revoke(ctx, record.RecordID)
+}
+
+// attachRecord gives the sink its prepared record in the transaction of the write, and ends the replaced one once that
+// is committed.
+func (b *Bridge) attachRecord(
+	ctx context.Context, planned *plannedRecord, current *keboolasink.SinkRecord,
+) (keboola.Token, error) {
+	record := *planned.record
+	token, err := b.recordToken(ctx, record)
+	if err != nil {
+		return keboola.Token{}, err
+	}
+
+	replaced := current
+	if replaced != nil && (replaced.Ended || replaced.RecordID == record.RecordID) {
+		replaced = nil
+	}
+	op.AtomicOpCtxFrom(ctx).AddFrom(b.writeRecord(record, replaced))
+	planned.attached = true
+	return token, nil
+}
+
+// endRecordOnCommit marks the record of a deactivated sink as ended and revokes it once that is committed. The mark
+// stays, so the sink is known to run on records when it is enabled again.
+func (b *Bridge) endRecordOnCommit(record keboolasink.SinkRecord) *op.AtomicOp[op.NoResult] {
+	ended := record
+	ended.Ended = true
+	return b.writeRecord(ended, &record)
+}
+
+// writeRecord stores the record of a sink, and in the same transaction the record which is to be ended.
+func (b *Bridge) writeRecord(record keboolasink.SinkRecord, toEnd *keboolasink.SinkRecord) *op.AtomicOp[op.NoResult] {
+	return op.Atomic(b.client, &op.NoResult{}).
+		Write(func(context.Context) op.Op {
+			ops := []op.Op{b.schema.SinkRecord().ForSink(record.SinkKey).Put(b.client, record)}
+			if toEnd != nil {
+				ops = append(ops, b.schema.SinkRecordEnd().ForRecord(toEnd.SinkKey, toEnd.RecordID).Put(b.client, *toEnd))
+			}
+			return op.Txn(b.client).Then(ops...)
+		}).
+		AddProcessor(func(ctx context.Context, result *op.Result[op.NoResult]) {
+			if result.Err() == nil && toEnd != nil {
+				b.endRecord(ctx, *toEnd)
+			}
+		})
+}
+
+// endRecord revokes a record which no sink runs on any more. A failure leaves the entry to be ended in place.
+func (b *Bridge) endRecord(ctx context.Context, record keboolasink.SinkRecord) {
+	if b.records == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.config.Records.Timeout)
+	defer cancel()
+
+	// Connection answers a repeated revoke with success.
+	if err := b.records.client.Revoke(ctx, record.RecordID); err != nil {
+		b.logger.Warnf(ctx, `cannot revoke the record of sink "%s", it is tried later: %s`, record.SinkKey, err)
+		return
+	}
+	b.records.tokens.Forget(record.RecordID)
+	if err := b.schema.SinkRecordEnd().ForRecord(record.SinkKey, record.RecordID).Delete(b.client).Do(ctx).Err(); err != nil {
+		b.logger.Warnf(ctx, `cannot forget the revoked record of sink "%s": %s`, record.SinkKey, err)
+	}
+}
+
+// PurgeSinkRecords drops what is kept about the records of the sinks of a source which is erased. The records are
+// revoked by the deactivation of the sinks, and what still waits for that stays.
+func (b *Bridge) PurgeSinkRecords(ctx context.Context, source key.SourceKey) error {
+	return b.schema.SinkRecord().InSource(source).DeleteAll(b.client).Do(ctx).Err()
+}

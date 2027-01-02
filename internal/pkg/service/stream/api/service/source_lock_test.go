@@ -181,6 +181,7 @@ func lockedSource(t *testing.T, operation sourceOperation, person bool) (*servic
 	svc := &service{
 		definition: project.DefinitionRepository(), mapper: mapper.New(project, mock.TestConfig()),
 		locks: project.DistributedLockProvider(), tasks: project.TaskNode(), logger: project.Logger(),
+		sinks: project.KeboolaSinkBridge(),
 		clock: project.Clock(), publicURL: project.APIPublicURL(),
 	}
 	by := definition.ByFromToken(keboola.Token{ID: "1"})

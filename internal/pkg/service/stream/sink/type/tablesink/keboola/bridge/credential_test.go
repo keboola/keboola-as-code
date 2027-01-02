@@ -72,19 +72,15 @@ func TestBridge_SinkWithARecord(t *testing.T) {
 	assert.Equal(t, "minted-secret", used)
 
 	// Opening a file creates no token, also outside an API request.
-	token, err := b.tokenForSink(ctx, time.Now(), sink)
+	token, _, err := b.tokenForSink(ctx, time.Now(), sink)
 	require.NoError(t, err)
 	assert.Equal(t, "minted-secret", token.Token)
 	stored, err := b.schema.Token().ForSink(sink.SinkKey).GetOrNil(b.client).Do(ctx).ResultOrErr()
 	require.NoError(t, err)
 	assert.Nil(t, stored)
 
-	only, err := b.runsOnRecordOnly(ctx, sink.SinkKey)
-	require.NoError(t, err)
-	assert.True(t, only)
-
 	// The record is narrowed to one bucket.
 	sink.Table.Keboola.TableID = keboola.MustParseTableID("in.c-other.clicks")
-	_, err = b.tokenForSink(ctx, time.Now(), sink)
+	_, _, err = b.tokenForSink(ctx, time.Now(), sink)
 	assert.ErrorContains(t, err, "cannot be changed")
 }

@@ -1,0 +1,191 @@
+package bridge_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.etcd.io/etcd/client/v3/concurrency"
+
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/rollback"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/utctime"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	keboolasink "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola"
+	keboolaBridge "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge/model/schema"
+	bridgeTest "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge/test"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/records"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/test"
+	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
+
+	deps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
+)
+
+// fakeRecords is the Connection of the records of sinks.
+type fakeRecords struct {
+	lock       sync.Mutex
+	proofs     []records.Proof
+	created    []records.CreateRequest
+	revoked    []int
+	failRevoke bool
+}
+
+func (f *fakeRecords) Create(_ context.Context, request records.CreateRequest, proof records.Proof) (records.Record, error) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	f.created = append(f.created, request)
+	f.proofs = append(f.proofs, proof)
+	return records.Record{ID: len(f.created), ProjectID: request.ProjectID}, nil
+}
+
+func (f *fakeRecords) Revoke(_ context.Context, recordID int) error {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	if f.failRevoke {
+		return errors.New("connection is away")
+	}
+	f.revoked = append(f.revoked, recordID)
+	return nil
+}
+
+func (f *fakeRecords) Mint(_ context.Context, _, recordID int) (records.Token, error) {
+	id := fmt.Sprintf("%d", recordID)
+	return records.Token{TokenID: id, Token: "minted-" + id, Expires: time.Now().Add(1000000 * time.Hour)}, nil
+}
+
+// A sink of a person with custom roles only runs on a record from its creation: the record follows the sink through
+// disabling and enabling, and a record which no sink took is revoked. Nobody else's sink gets one.
+func TestBridge_SinkRecordLifecycle(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	clk := clockwork.NewFakeClockAt(utctime.MustParse("2000-01-01T01:00:00.000Z").Time())
+	by := test.ByUser()
+	branchKey := key.BranchKey{ProjectID: 123, BranchID: 456}
+	sourceKey := key.SourceKey{BranchKey: branchKey, SourceID: "my-source"}
+	sinkKey := key.SinkKey{SourceKey: sourceKey, SinkID: "my-sink"}
+
+	d, mocked := dependencies.NewMockedAPIScope(t, ctx, deps.WithClock(clk))
+	client := mocked.TestEtcdClient()
+	defRepo := d.DefinitionRepository()
+
+	connection := &fakeRecords{}
+	sinks := d.KeboolaSinkBridge()
+	sinks.UseSinkRecords(connection, records.NewProvider(connection, clk, time.Hour), mocked.KeboolaPublicAPI())
+
+	apiCtx := context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, mocked.KeboolaProjectAPI())
+	apiCtx = rollback.ContextWith(apiCtx, rollback.New(d.Logger()))
+
+	transport := mocked.MockedHTTPTransport()
+	bridgeTest.MockTokenStorageAPICalls(t, transport)
+	bridgeTest.MockBucketStorageAPICalls(t, transport)
+	bridgeTest.MockTableStorageAPICalls(t, transport)
+	bridgeTest.MockSuccessJobStorageAPICalls(t, transport)
+	bridgeTest.MockFileStorageAPICalls(t, clk, transport)
+	tokenCalls := func() int {
+		return transport.GetCallCountInfo()["POST https://connection.keboola.local/v2/storage/tokens"]
+	}
+
+	session, err := concurrency.NewSession(client)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, session.Close()) }()
+	test.RegisterWriterVolumes(t, ctx, d.StorageRepository().Volume(), session, 1)
+
+	branch := test.NewBranch(branchKey)
+	require.NoError(t, defRepo.Branch().Create(&branch, clk.Now(), by).Do(apiCtx).Err())
+	source := test.NewSource(sourceKey)
+	require.NoError(t, defRepo.Source().Create(&source, clk.Now(), by, "Create source").Do(apiCtx).Err())
+
+	stored := schema.New(d.EtcdSerde())
+	record := func() *keboolasink.SinkRecord {
+		v, err := stored.SinkRecord().ForSink(sinkKey).GetOrNil(client).Do(ctx).ResultOrErr()
+		require.NoError(t, err)
+		return v
+	}
+	toEnd := func(recordID int) bool {
+		v, err := stored.SinkRecordEnd().ForRecord(sinkKey, recordID).GetOrNil(client).Do(ctx).ResultOrErr()
+		require.NoError(t, err)
+		return v != nil
+	}
+	prepare := func(person keboolaBridge.RecordPerson, change keboolaBridge.SinkChange) (context.Context, func(context.Context)) {
+		prepared, finish, err := sinks.PrepareSinkRecords(apiCtx, mocked.KeboolaProjectAPI(), person, []keboolaBridge.SinkChange{change})
+		require.NoError(t, err)
+		return prepared, finish
+	}
+
+	customOnly := keboolaBridge.RecordPerson{CustomOnly: true, Proof: records.Proof{Bearer: "kbc_pat_person"}}
+	builtIn := keboolaBridge.RecordPerson{Proof: records.Proof{StorageToken: "1-built-in"}}
+
+	// A sink of a built-in member keeps a stored token, with the move switched on too.
+	other := test.NewKeboolaTableSink(key.SinkKey{SourceKey: sourceKey, SinkID: "other"})
+	prepared, finish := prepare(builtIn, keboolaBridge.SinkChange{Sink: other, New: true})
+	require.NoError(t, defRepo.Sink().Create(&other, clk.Now(), by, "Create sink").Do(prepared).Err())
+	finish(ctx)
+	assert.Empty(t, connection.created)
+	assert.Equal(t, 1, tokenCalls())
+
+	// A person with custom roles only: a record, and no stored token.
+	sink := test.NewKeboolaTableSink(sinkKey)
+	prepared, finish = prepare(customOnly, keboolaBridge.SinkChange{Sink: sink, New: true})
+	require.NoError(t, defRepo.Sink().Create(&sink, clk.Now(), by, "Create sink").Do(prepared).Err())
+	finish(ctx)
+	require.Len(t, connection.created, 1)
+	assert.Equal(t, "in.c-bucket.my-table", connection.created[0].TableID)
+	assert.Equal(t, customOnly.Proof, connection.proofs[0])
+	assert.Equal(t, 1, record().RecordID)
+	assert.Equal(t, 1, tokenCalls())
+	assert.Empty(t, connection.revoked)
+
+	// Disabling ends the record, which stays known to be the form of the sink.
+	require.NoError(t, defRepo.Sink().Disable(sinkKey, clk.Now(), by, "API").Do(apiCtx).Err())
+	assert.True(t, record().Ended)
+	assert.Equal(t, []int{1}, connection.revoked)
+	assert.False(t, toEnd(1))
+
+	// Without a prepared record an ended sink does not start, and gets no stored token in its place.
+	require.Error(t, defRepo.Sink().Enable(sinkKey, clk.Now(), by).Do(apiCtx).Err())
+	assert.Equal(t, 1, tokenCalls())
+
+	// A built-in member enabling it keeps it on records, proven by their Storage token.
+	clk.Advance(time.Second)
+	prepared, finish = prepare(builtIn, keboolaBridge.SinkChange{Sink: sink, Activates: true})
+	require.NoError(t, defRepo.Sink().Enable(sinkKey, clk.Now(), by).Do(prepared).Err())
+	finish(ctx)
+	assert.Equal(t, builtIn.Proof, connection.proofs[1])
+	assert.Equal(t, 2, record().RecordID)
+	assert.False(t, record().Ended)
+	assert.Equal(t, []int{1}, connection.revoked)
+	assert.Equal(t, 1, tokenCalls())
+
+	// A record which no write took is revoked.
+	_, finish = prepare(customOnly, keboolaBridge.SinkChange{Sink: sink, Activates: true})
+	finish(ctx)
+	assert.Equal(t, []int{1, 3}, connection.revoked)
+
+	// The record of a failed operation is revoked by its rollback.
+	rb := rollback.New(d.Logger())
+	failing := rollback.ContextWith(context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, mocked.KeboolaProjectAPI()), rb)
+	_, _, err = sinks.PrepareSinkRecords(failing, mocked.KeboolaProjectAPI(), customOnly, []keboolaBridge.SinkChange{{Sink: sink, Activates: true}})
+	require.NoError(t, err)
+	failure := errors.New("the write failed")
+	rb.InvokeIfErr(ctx, &failure)
+	assert.Equal(t, []int{1, 3, 4}, connection.revoked)
+	assert.Equal(t, 2, record().RecordID)
+
+	// A revoke which fails leaves the entry to be ended.
+	connection.failRevoke = true
+	clk.Advance(time.Second)
+	require.NoError(t, defRepo.Sink().SoftDelete(sinkKey, clk.Now(), by).Do(apiCtx).Err())
+	assert.True(t, record().Ended)
+	assert.True(t, toEnd(2))
+	assert.Equal(t, 0, transport.GetCallCountInfo()[http.MethodDelete+" =~/v2/storage/tokens/[0-9]+$"])
+}
