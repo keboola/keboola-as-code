@@ -27,6 +27,11 @@ const (
 	methodUpdateSourceSettings  = "UpdateSourceSettings"
 	methodRotateSourceSecret    = "RotateSourceSecret"
 	methodRollbackSourceVersion = "RollbackSourceVersion"
+	methodDeleteSource          = "DeleteSource"
+	methodDisableSource         = "DisableSource"
+	methodEnableSource          = "EnableSource"
+	methodUndeleteSource        = "UndeleteSource"
+	methodSourceStatisticsClear = "SourceStatisticsClear"
 
 	// featureProtectedDefaultBranch is the project feature of a protected default branch.
 	featureProtectedDefaultBranch = "protected-default-branch"
@@ -42,28 +47,34 @@ func (credentialRefusedError) Error() string     { return "the token is not acce
 func (credentialRefusedError) ErrorName() string { return "unauthorized" }
 func (credentialRefusedError) StatusCode() int   { return http.StatusUnauthorized }
 
-// opensToCustomRoles lists the endpoints of sources which touch no sink. It is fail-closed: every endpoint which reads
-// or changes a sink, its statistics included, also through its source, and every unknown one is refused. TestSource,
-// which shows the sinks of its source, UpdateSourceSettings and RollbackSourceVersion, whose source settings are the
-// defaults of those sinks, RotateSourceSecret and UpdateSource with another type, which change the address records reach
-// those sinks by, refuse in the operation when the source has a sink, as CreateSource does over a deleted source with
-// one. A deleted sink counts in all of them but TestSource, which shows nothing of it.
+// opensToCustomRoles lists the endpoints of sources. It is fail-closed: every endpoint of a sink and every unknown one is
+// refused. What an open endpoint reaches of the sinks of its source is refused or left out in the operation:
+// DeleteSource, DisableSource, EnableSource, UndeleteSource and SourceStatisticsClear act on them, UpdateSourceSettings
+// and RollbackSourceVersion change their defaults, RotateSourceSecret and UpdateSource with another type change the
+// address records reach them by, and CreateSource over a deleted source takes it over. TestSource and AggregationSources
+// show them. A deleted sink counts in all of them but TestSource, which shows nothing of it.
 func opensToCustomRoles(method string) bool {
 	switch method {
 	case "ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
-		"SourceVersionDetail", "GetTask", methodCreateSource, methodUpdateSource, methodUpdateSourceSettings,
-		methodRotateSourceSecret, methodRollbackSourceVersion:
+		"SourceVersionDetail", "GetTask", "AggregationSources", methodCreateSource, methodUpdateSource,
+		methodUpdateSourceSettings, methodRotateSourceSecret, methodRollbackSourceVersion, methodDeleteSource,
+		methodDisableSource, methodEnableSource, methodUndeleteSource, methodSourceStatisticsClear:
 		return true
 	default:
 		return false
 	}
 }
 
+// announcesByEvent lists the endpoints which announce their change of a source by an event.
+func announcesByEvent(method string) bool {
+	return method == methodCreateSource || cascadesToSinks(method)
+}
+
 // isWrite lists the endpoints which create, change or delete a source or a sink, the ones which call authorizeWrite.
 func isWrite(method string) bool {
 	switch method {
-	case methodCreateSource, methodUpdateSource, "DeleteSource", methodUpdateSourceSettings, "SourceStatisticsClear",
-		"DisableSource", "EnableSource", methodRotateSourceSecret, "UndeleteSource", methodRollbackSourceVersion,
+	case methodCreateSource, methodUpdateSource, methodDeleteSource, methodUpdateSourceSettings, methodSourceStatisticsClear,
+		methodDisableSource, methodEnableSource, methodRotateSourceSecret, methodUndeleteSource, methodRollbackSourceVersion,
 		"CreateSink", "UpdateSink", "DeleteSink", "UpdateSinkSettings", "SinkStatisticsClear", "DisableSink",
 		"EnableSink", "UndeleteSink", "RollbackSinkVersion":
 		return true
@@ -95,11 +106,11 @@ func (s *service) admit(
 		return false, commonDeps.MasterTokenRequiredError{}
 	}
 
-	// A new source is announced by an event, which platform telemetry reads. Connection does not take the event from
-	// custom roles in a project with a protected default branch, and Stream works there only.
-	if method == methodCreateSource && slices.Contains(token.Owner.Features, featureProtectedDefaultBranch) {
+	// A change of a source is announced by an event, which platform telemetry reads. Connection does not take the event
+	// from custom roles in a project with a protected default branch, and Stream works there only.
+	if announcesByEvent(method) && slices.Contains(token.Owner.Features, featureProtectedDefaultBranch) {
 		return false, svcerrors.NewForbiddenError(errors.New(
-			"custom roles cannot create a source in a project with a protected default branch",
+			"custom roles cannot create, delete, disable or enable a source in a project with a protected default branch",
 		))
 	}
 

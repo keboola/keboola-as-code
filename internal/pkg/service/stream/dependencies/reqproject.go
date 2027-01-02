@@ -30,6 +30,8 @@ type projectRequestScopeOptions struct {
 	forceAuthBridgeExchange bool
 	// allowNonMasterToken builds the scope for any valid token, the caller applies the rule of the master token.
 	allowNonMasterToken bool
+	// bearerForCustomRolesOnly keeps the bearer of a person with custom roles only where the exchange is forced.
+	bearerForCustomRolesOnly bool
 }
 
 // ForceAuthBridgeExchange forces the auth-bridge exchange for a programmatic token
@@ -47,6 +49,15 @@ func ForceAuthBridgeExchange() ProjectRequestScopeOption {
 func AllowNonMasterToken() ProjectRequestScopeOption {
 	return func(o *projectRequestScopeOptions) {
 		o.allowNonMasterToken = true
+	}
+}
+
+// BearerForCustomRolesOnly keeps the bearer of a person with custom roles only on an endpoint with a forced exchange.
+// Their operation there touches no sink, so it needs no Storage token, and an exchange would ask for a role token, which
+// a role without rights in Storage does not get. Every other caller is exchanged.
+func BearerForCustomRolesOnly() ProjectRequestScopeOption {
+	return func(o *projectRequestScopeOptions) {
+		o.bearerForCustomRolesOnly = true
 	}
 }
 
@@ -105,7 +116,8 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 	// builder also requires a configured Kubernetes ServiceAccount token path:
 	// an empty path falls through to the exchange, which rejects the token as
 	// not configured (400) there.
-	if pubReqScp.BearerProjectScope() && !options.forceAuthBridgeExchange && pubReqScp.KubernetesTokenPath() != "" {
+	bearer := !options.forceAuthBridgeExchange || options.bearerForCustomRolesOnly
+	if bearer && pubReqScp.BearerProjectScope() && pubReqScp.KubernetesTokenPath() != "" {
 		prjScp, err := dependencies.NewProjectDepsFromBearer(ctx, pubReqScp, tokenStr, projectID, scopeOpts...)
 		if err != nil {
 			// Wrap the failure with the mapped status, so HTTPCodeFrom returns the
@@ -118,7 +130,10 @@ func resolveProjectScope(ctx context.Context, pubReqScp PublicRequestScope, toke
 			// errors.Is(err, context.Canceled) alone would miss.
 			return nil, svcerrors.WrapWithStatusCode(err, dependencies.BearerProjectScopeErrorStatusCode(ctx, err))
 		}
-		return prjScp, nil
+		token := prjScp.StorageAPIToken()
+		if !options.forceAuthBridgeExchange || (token.IsCustomRoleToken && !token.IsMaster) {
+			return prjScp, nil
+		}
 	}
 
 	// Pass the scope's exchanger HTTP client through (set by tests via

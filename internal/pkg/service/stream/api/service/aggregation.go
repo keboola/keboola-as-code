@@ -20,12 +20,33 @@ func (s *service) AggregationSources(ctx context.Context, d dependencies.BranchR
 		return nil, err
 	}
 
-	err = s.addSinksToAggregationResponse(ctx, d, response)
+	// A person with custom roles only reads no sink, and no address of a source which has one.
+	if isCustomRolesOnly(d.StorageAPIToken()) {
+		err = s.hideAggregatedSinkAddresses(ctx, d.BranchKey(), response.Sources)
+	} else {
+		err = s.addSinksToAggregationResponse(ctx, d, response)
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	return response, err
+}
+
+// hideAggregatedSinkAddresses removes the address of every source which has a sink, a deleted one too.
+func (s *service) hideAggregatedSinkAddresses(
+	ctx context.Context, branch key.BranchKey, sources []*stream.AggregatedSource,
+) error {
+	for _, source := range sources {
+		fed, err := s.hasSinks(ctx, key.SourceKey{BranchKey: branch, SourceID: source.SourceID})
+		if err != nil {
+			return err
+		}
+		if fed {
+			source.HTTP, source.Otlp = nil, nil
+		}
+	}
+	return nil
 }
 
 func (s *service) addSinksToAggregationResponse(ctx context.Context, d dependencies.BranchRequestScope, response *stream.AggregatedSourcesResult) error {
