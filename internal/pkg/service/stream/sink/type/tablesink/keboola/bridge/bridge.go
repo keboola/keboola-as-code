@@ -8,6 +8,7 @@ import (
 	"github.com/dgraph-io/ristretto/v2"
 	"github.com/jonboulle/clockwork"
 	"github.com/keboola/go-cloud-encrypt/pkg/cloudencrypt"
+	sdkClient "github.com/keboola/keboola-sdk-go/v2/pkg/client"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	etcd "go.etcd.io/etcd/client/v3"
 	"golang.org/x/sync/singleflight"
@@ -127,7 +128,7 @@ func New(d dependencies, apiProvider apiProvider, config keboolasink.Config) (*B
 	}
 
 	if config.Records.KubernetesTokenPath != "" {
-		sinkRecords, err := newSinkRecords(d, config.Records)
+		sinkRecords, err := newSinkRecords(d, config.Records, sdkClient.HTTP2Transport())
 		if err != nil {
 			return nil, err
 		}

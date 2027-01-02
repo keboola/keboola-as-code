@@ -2,11 +2,11 @@ package bridge
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/keboola/go-cloud-encrypt/pkg/cloudencrypt"
-	sdkClient "github.com/keboola/keboola-sdk-go/v2/pkg/client"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 
 	serviceError "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
@@ -34,7 +34,8 @@ type recordClient interface {
 	ListAll(ctx context.Context, afterID, limit int) ([]records.Record, error)
 }
 
-func newSinkRecords(d dependencies, config keboolasink.RecordsConfig) (*sinkRecords, error) {
+// transport carries the calls made with minted tokens, its requests are not dumped.
+func newSinkRecords(d dependencies, config keboolasink.RecordsConfig, transport http.RoundTripper) (*sinkRecords, error) {
 	host := d.StorageAPIHost()
 	if !strings.Contains(host, "://") {
 		host = "https://" + host
@@ -47,7 +48,7 @@ func newSinkRecords(d dependencies, config keboolasink.RecordsConfig) (*sinkReco
 	// No debug and no dump output, whatever the configuration says.
 	tokens := records.NewProvider(client, d.Clock(), config.RefreshBefore)
 	httpClient := httpclient.New(httpclient.WithTelemetry(d.Telemetry())).
-		WithTransport(records.NewRenewingTransport(sdkClient.HTTP2Transport(), tokens))
+		WithTransport(records.NewRenewingTransport(transport, tokens))
 	ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
 	defer cancel()
 	index, err := keboola.APIIndex(ctx, d.StorageAPIHost(), keboola.WithClient(&httpClient))
