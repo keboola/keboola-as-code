@@ -20,6 +20,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
 	keboolaSinkBridge "github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/bridge"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/records"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/storage/model"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
@@ -85,6 +86,9 @@ func (s *service) GetSink(ctx context.Context, d dependencies.SinkRequestScope, 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.mustRead(ctx, d, sink); err != nil {
+		return nil, err
+	}
 
 	return s.mapper.NewSinkResponse(sink)
 }
@@ -97,6 +101,13 @@ func (s *service) ListSinks(ctx context.Context, d dependencies.SourceRequestSco
 	list := func(opts ...iterator.Option) iterator.DefinitionT[definition.Sink] {
 		return s.definition.Sink().List(d.SourceKey(), opts...)
 	}
+	if isCustomRolesOnly(d.StorageAPIToken()) {
+		sinks, err := s.definition.Sink().List(d.SourceKey()).Do(ctx).All()
+		if err != nil {
+			return nil, err
+		}
+		return s.readableSinksPage(ctx, d, d.SourceKey(), sinks, payload.AfterID, payload.Limit)
+	}
 
 	return s.mapper.NewSinksResponse(ctx, d.SourceKey(), payload.AfterID, payload.Limit, list)
 }
@@ -108,6 +119,13 @@ func (s *service) ListDeletedSinks(ctx context.Context, scope dependencies.Sourc
 
 	list := func(opts ...iterator.Option) iterator.DefinitionT[definition.Sink] {
 		return s.definition.Sink().ListDeleted(scope.SourceKey(), opts...)
+	}
+	if isCustomRolesOnly(scope.StorageAPIToken()) {
+		sinks, err := s.definition.Sink().ListDeleted(scope.SourceKey()).Do(ctx).All()
+		if err != nil {
+			return nil, err
+		}
+		return s.readableSinksPage(ctx, scope, scope.SourceKey(), sinks, payload.AfterID, payload.Limit)
 	}
 
 	return s.mapper.NewSinksResponse(ctx, scope.SourceKey(), payload.AfterID, payload.Limit, list)
@@ -149,6 +167,9 @@ func (s *service) UpdateSink(ctx context.Context, d dependencies.SinkRequestScop
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Update the sink, with retries on a collision
 			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				if err := s.checkUpdate(ctx, d.SinkKey(), update); err != nil {
+					return err
+				}
 				return s.withSinkRecords(ctx, d.KeboolaProjectAPI(), s.retargetedSink(d.SinkKey(), update), func(ctx context.Context) error {
 					return s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).RequireLock(lock).Do(ctx).Err()
 				})
@@ -187,6 +208,9 @@ func (s *service) DeleteSink(ctx context.Context, d dependencies.SinkRequestScop
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				if err := s.checkSink(ctx, d.SinkKey(), records.OperationDelete); err != nil {
+					return err
+				}
 				return s.definition.Sink().SoftDelete(d.SinkKey(), s.clock.Now(), d.RequestUser()).RequireLock(lock).Do(ctx).Err()
 			})
 			if err != nil {
@@ -208,6 +232,9 @@ func (s *service) DeleteSink(ctx context.Context, d dependencies.SinkRequestScop
 func (s *service) GetSinkSettings(ctx context.Context, d dependencies.SinkRequestScope, _ *api.GetSinkSettingsPayload) (*api.SettingsResult, error) {
 	sink, err := s.definition.Sink().Get(d.SinkKey()).Do(ctx).ResultOrErr()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.mustRead(ctx, d, sink); err != nil {
 		return nil, err
 	}
 	return s.mapper.NewSettingsResponse(sink.Config)
@@ -252,6 +279,9 @@ func (s *service) UpdateSinkSettings(ctx context.Context, d dependencies.SinkReq
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Update the sink, with retries on a collision
 			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				if err := s.checkUpdate(ctx, d.SinkKey(), update); err != nil {
+					return err
+				}
 				return s.withSinkRecords(ctx, d.KeboolaProjectAPI(), s.retargetedSink(d.SinkKey(), update), func(ctx context.Context) error {
 					return s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).RequireLock(lock).Do(ctx).Err()
 				})
@@ -277,6 +307,10 @@ func (s *service) SinkStatisticsTotal(ctx context.Context, d dependencies.SinkRe
 		return nil, err
 	}
 
+	if err := s.mustReadSink(ctx, d, d.SinkKey()); err != nil {
+		return nil, err
+	}
+
 	stats, err := d.StatisticsRepository().SinkStats(ctx, d.SinkKey())
 	if err != nil {
 		return nil, err
@@ -287,6 +321,10 @@ func (s *service) SinkStatisticsTotal(ctx context.Context, d dependencies.SinkRe
 
 func (s *service) SinkStatisticsFiles(ctx context.Context, d dependencies.SinkRequestScope, payload *stream.SinkStatisticsFilesPayload) (*stream.SinkStatisticsFilesResult, error) {
 	if err := s.definition.Sink().ExistsOrErr(d.SinkKey()).Do(ctx).Err(); err != nil {
+		return nil, err
+	}
+
+	if err := s.mustReadSink(ctx, d, d.SinkKey()); err != nil {
 		return nil, err
 	}
 
@@ -359,6 +397,9 @@ func (s *service) SinkStatisticsClear(ctx context.Context, d dependencies.SinkRe
 	}
 
 	return s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+		if err := s.checkSink(ctx, d.SinkKey(), records.OperationUse); err != nil {
+			return err
+		}
 		result := d.StatisticsRepository().ResetSinkStats(d.SinkKey()).RequireLock(lock).Do(ctx)
 		s.logger.Infof(ctx, `Statistics clear for sink "%s" used %d operations`, d.SinkKey().String(), result.MaxOps())
 
@@ -383,6 +424,9 @@ func (s *service) DisableSink(ctx context.Context, d dependencies.SinkRequestSco
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				if err := s.checkSink(ctx, d.SinkKey(), records.OperationDisable); err != nil {
+					return err
+				}
 				return s.definition.Sink().Disable(d.SinkKey(), d.Clock().Now(), d.RequestUser(), "API").RequireLock(lock).Do(ctx).Err()
 			})
 			if err != nil {
@@ -482,6 +526,10 @@ func (s *service) ListSinkVersions(ctx context.Context, scope dependencies.SinkR
 		return nil, err
 	}
 
+	if err := s.mustReadSink(ctx, scope, scope.SinkKey()); err != nil {
+		return nil, err
+	}
+
 	list := func(opts ...iterator.Option) iterator.DefinitionT[definition.Sink] {
 		opts = append(opts,
 			iterator.WithLimit(payload.Limit),
@@ -495,6 +543,10 @@ func (s *service) ListSinkVersions(ctx context.Context, scope dependencies.SinkR
 
 func (s *service) SinkVersionDetail(ctx context.Context, scope dependencies.SinkRequestScope, payload *api.SinkVersionDetailPayload) (res *api.Version, err error) {
 	if err := s.sinkMustExist(ctx, scope.SinkKey()); err != nil {
+		return nil, err
+	}
+
+	if err := s.mustReadSink(ctx, scope, scope.SinkKey()); err != nil {
 		return nil, err
 	}
 
@@ -522,6 +574,9 @@ func (s *service) RollbackSinkVersion(ctx context.Context, scope dependencies.Si
 		ObjectKey: scope.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			err := s.withSinksLock(ctx, scope.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				if err := s.checkRollback(ctx, scope.SinkKey(), payload.VersionNumber); err != nil {
+					return err
+				}
 				return s.withSinkRecords(ctx, scope.KeboolaProjectAPI(), s.rolledBackSink(scope.SinkKey(), payload.VersionNumber), func(ctx context.Context) error {
 					return s.definition.Sink().RollbackVersion(scope.SinkKey(), s.clock.Now(), scope.RequestUser(), payload.VersionNumber).RequireLock(lock).Do(ctx).Err()
 				})

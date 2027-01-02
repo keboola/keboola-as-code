@@ -150,6 +150,10 @@ func (b *Bridge) storedTokenForSink(ctx context.Context, now time.Time, sink def
 		return b.storedTokenValue(ctx, *existingToken)
 	}
 
+	if RecordPersonFrom(ctx).CustomOnly {
+		return keboola.Token{}, serviceError.NewForbiddenError(errors.New("custom roles cannot give a sink a stored token"))
+	}
+
 	// Operation is called from the API (for example sink create/update), so we are creating a new token and deleting the old one,
 	// if present, because the target bucket could have changed, and the old token would not work.
 	name := fmt.Sprintf("[_internal] Stream Sink %s/%s", sink.SourceID, sink.SinkID)

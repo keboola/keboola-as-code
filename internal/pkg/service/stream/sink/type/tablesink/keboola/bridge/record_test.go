@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jarcoal/httpmock"
 	"github.com/jonboulle/clockwork"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	"github.com/stretchr/testify/assert"
@@ -45,6 +46,11 @@ type fakeRecords struct {
 	listed     []records.Record
 	// beforeMint runs while a write is between its read and its transaction.
 	beforeMint func(recordID int)
+	createErr  error
+}
+
+func (f *fakeRecords) Check(context.Context, int, int, []string, records.Operation, records.Proof) error {
+	return nil
 }
 
 func (f *fakeRecords) ListAll(_ context.Context, afterID, _ int) ([]records.Record, error) {
@@ -69,6 +75,9 @@ func (f *fakeRecords) RetireOldToken(_ context.Context, _ int, sourceID, sinkID,
 func (f *fakeRecords) Create(_ context.Context, request records.CreateRequest, proof records.Proof) (records.Record, error) {
 	f.lock.Lock()
 	defer f.lock.Unlock()
+	if f.createErr != nil {
+		return records.Record{}, f.createErr
+	}
 	f.created = append(f.created, request)
 	f.proofs = append(f.proofs, proof)
 	return records.Record{ID: len(f.created), ProjectID: request.ProjectID}, nil
@@ -195,6 +204,8 @@ func TestBridge_SinkRecordLifecycle(t *testing.T) {
 	assert.Equal(t, builtIn.Proof, connection.proofs[1])
 	assert.Equal(t, 2, record().RecordID)
 	assert.False(t, record().Ended)
+	// a new key of the operation, as Connection refuses the one of an ended record
+	assert.NotEqual(t, connection.created[0].HolderKey, connection.created[1].HolderKey)
 	assert.Equal(t, []int{1}, connection.revoked)
 	assert.Equal(t, 1, tokenCalls())
 
@@ -402,4 +413,61 @@ func TestBridge_SinkRecordWriteUnderALostLock(t *testing.T) {
 	assert.Zero(t, pending())
 	assert.Empty(t, connection.revoked)
 	assert.Equal(t, []string{"my-source/my-sink:my-token"}, connection.retired)
+}
+
+// A record which Connection refuses, or which it does not know of yet, fails the create with nothing written, and the
+// bucket and the table made for it are removed.
+func TestBridge_SinkRecordRefused(t *testing.T) {
+	t.Parallel()
+
+	for status, message := range map[int]string{
+		http.StatusForbidden: "not allowed to manage this sink",
+		http.StatusNotFound:  "not available on this stack",
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			assertRefusedRecordLeavesNothing(t, status, message)
+		})
+	}
+}
+
+func assertRefusedRecordLeavesNothing(t *testing.T, status int, message string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	d, mocked := dependencies.NewMockedAPIScope(t, ctx)
+	connection := &fakeRecords{}
+	sinks := d.KeboolaSinkBridge()
+	sinks.UseSinkRecords(connection, records.NewProvider(connection, d.Clock(), time.Hour), mocked.KeboolaPublicAPI())
+	transport := mocked.MockedHTTPTransport()
+	bridgeTest.MockBucketStorageAPICalls(t, transport)
+	bridgeTest.MockTableStorageAPICalls(t, transport)
+	var deleted []string
+	transport.RegisterResponder(http.MethodDelete, `=~/v2/storage/branch/456/(buckets|tables)/`,
+		func(request *http.Request) (*http.Response, error) {
+			deleted = append(deleted, request.URL.Path)
+			return httpmock.NewStringResponse(http.StatusNoContent, ""), nil
+		})
+
+	sinkKey := key.SinkKey{
+		SourceKey: key.SourceKey{BranchKey: key.BranchKey{ProjectID: 123, BranchID: 456}, SourceID: "my-source"},
+		SinkID:    "my-sink",
+	}
+	sink := test.NewKeboolaTableSink(sinkKey)
+	customOnly := keboolaBridge.RecordPerson{CustomOnly: true, Proof: records.Proof{Bearer: "kbc_pat_person"}}
+	connection.createErr = &records.Error{StatusCode: status}
+	rb := rollback.New(d.Logger())
+	_, _, err := sinks.PrepareSinkRecords(
+		rollback.ContextWith(ctx, rb), mocked.KeboolaProjectAPI(), customOnly,
+		[]keboolaBridge.SinkChange{{Sink: sink, New: true}},
+	)
+	require.ErrorContains(t, err, message)
+	rb.InvokeIfErr(ctx, &err)
+	assert.NotEmpty(t, deleted)
+	assert.Empty(t, connection.revoked)
+	kvs, err := mocked.TestEtcdClient().Get(ctx, "storage/keboola/", etcd.WithPrefix())
+	require.NoError(t, err)
+	assert.Empty(t, kvs.Kvs)
 }

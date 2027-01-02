@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 
+	"github.com/keboola/go-utils/pkg/deepcopy"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
@@ -54,14 +55,15 @@ func (s *service) withSinkRecords(
 	return nil
 }
 
-// retargetedSink is the sink as an update leaves it, when it is running.
+// retargetedSink is the sink as an update leaves it. A change of a stopped sink opens a file too, so it needs its
+// credential like a running one.
 func (s *service) retargetedSink(k key.SinkKey, update func(definition.Sink) (definition.Sink, error)) sinkChanges {
 	return func(ctx context.Context) ([]keboolaSinkBridge.SinkChange, error) {
 		sink, err := s.definition.Sink().Get(k).Do(ctx).ResultOrErr()
-		if err != nil || !sink.IsEnabled() {
+		if err != nil {
 			return nil, err
 		}
-		updated, err := update(sink)
+		updated, err := update(deepcopy.Copy(sink).(definition.Sink))
 		if err != nil {
 			return nil, err
 		}
@@ -69,17 +71,19 @@ func (s *service) retargetedSink(k key.SinkKey, update func(definition.Sink) (de
 	}
 }
 
-// rolledBackSink is the sink with the target of the version, when it is running.
+// rolledBackSink is the sink with the target of the version.
 func (s *service) rolledBackSink(k key.SinkKey, number definition.VersionNumber) sinkChanges {
 	return func(ctx context.Context) ([]keboolaSinkBridge.SinkChange, error) {
 		sink, err := s.definition.Sink().Get(k).Do(ctx).ResultOrErr()
-		if err != nil || !sink.IsEnabled() {
+		if err != nil {
 			return nil, err
 		}
 		version, err := s.definition.Sink().Version(k, number).Do(ctx).ResultOrErr()
 		if err != nil {
 			return nil, err
 		}
+		// the write restores what the version holds and leaves the sink running or stopped as it is
+		version.Switchable = sink.Switchable
 		return []keboolaSinkBridge.SinkChange{{Sink: version}}, nil
 	}
 }
@@ -95,11 +99,12 @@ func (s *service) enabledSink(k key.SinkKey) sinkChanges {
 	}
 }
 
-// undeletedSink is the sink which undeleting it starts: one which was deleted on its own and was not disabled.
+// undeletedSink is the sink which undeleting it brings back: one which was deleted on its own. A disabled one opens a
+// file too, so it needs its credential like any other.
 func (s *service) undeletedSink(k key.SinkKey) sinkChanges {
 	return func(ctx context.Context) ([]keboolaSinkBridge.SinkChange, error) {
 		sink, err := s.definition.Sink().GetDeleted(k).Do(ctx).ResultOrErr()
-		if err != nil || !sink.IsDeletedDirectly() || sink.IsDisabled() {
+		if err != nil || !sink.IsDeletedDirectly() {
 			return nil, err
 		}
 		return []keboolaSinkBridge.SinkChange{{Sink: sink, Activates: true}}, nil
@@ -122,7 +127,7 @@ func (s *service) sinksEnabledWithSource(source key.SourceKey) sinkChanges {
 	}
 }
 
-// sinksUndeletedWithSource are the sinks which undeleting the source starts.
+// sinksUndeletedWithSource are the sinks which undeleting the source brings back, the disabled ones too.
 func (s *service) sinksUndeletedWithSource(source key.SourceKey) sinkChanges {
 	return func(ctx context.Context) (changes []keboolaSinkBridge.SinkChange, err error) {
 		sinks, err := s.definition.Sink().ListDeleted(source).Do(ctx).All()
@@ -130,7 +135,7 @@ func (s *service) sinksUndeletedWithSource(source key.SourceKey) sinkChanges {
 			return nil, err
 		}
 		for _, sink := range sinks {
-			if !sink.IsDeletedDirectly() && !sink.IsDisabled() {
+			if !sink.IsDeletedDirectly() {
 				changes = append(changes, keboolaSinkBridge.SinkChange{Sink: sink, Activates: true})
 			}
 		}

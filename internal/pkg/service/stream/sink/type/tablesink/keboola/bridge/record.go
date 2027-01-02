@@ -166,7 +166,8 @@ func (b *Bridge) createRecord(
 		created, err = b.records.client.Create(ctx, request, person.Proof)
 	}
 	if err != nil {
-		return keboolasink.SinkRecord{}, errors.Errorf(`cannot create the authority record of sink "%s": %w`, sink.SinkKey, err)
+		b.logger.Warnf(ctx, `cannot create the authority record of sink "%s": %s`, sink.SinkKey, err)
+		return keboolasink.SinkRecord{}, userError(err)
 	}
 
 	record := keboolasink.SinkRecord{SinkKey: sink.SinkKey, RecordID: created.ID, BucketID: sink.Table.Keboola.TableID.BucketID}

@@ -18,6 +18,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition/key"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/dependencies"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/sink/type/tablesink/keboola/records"
 	"github.com/keboola/keboola-as-code/internal/pkg/utils/errors"
 )
 
@@ -115,7 +116,7 @@ func (s *service) admit(
 		))
 	}
 
-	if !opensToCustomRoles(method) {
+	if !opensToCustomRoles(method) && (!s.sinksOpen() || !isSinkMethod(method)) {
 		return false, svcerrors.NewForbiddenError(errors.New(
 			"custom roles allow to manage sources only, sinks need a role in the project",
 		))
@@ -132,14 +133,22 @@ func isCustomRolesOnly(token keboola.Token) bool {
 	return token.IsCustomRoleToken && !token.IsMaster
 }
 
-// hidesAddress reports a source whose address is kept from the token: a person with custom roles only reads none of a
-// source which has a sink, a deleted one too, as the address holds the secret which lets records into those sinks, which
-// this person may not manage.
+// hidesAddress reports a source whose address is kept from the token. The address holds the secret which lets records
+// into the sinks of the source, a deleted one too, so a person with custom roles only reads it while there is no sink,
+// or, with sinks open to them, while they may write into the bucket of every one.
 func (s *service) hidesAddress(ctx context.Context, token keboola.Token, source key.SourceKey) (bool, error) {
 	if !isCustomRolesOnly(token) {
 		return false, nil
 	}
-	return s.hasSinks(ctx, source)
+	if !s.sinksOpen() {
+		return s.hasSinks(ctx, source)
+	}
+	sinks, err := s.ownedSinks(ctx, source)
+	if err != nil {
+		return false, err
+	}
+	// Anything but a yes hides the address.
+	return s.checkSinks(ctx, source.BranchKey, records.OperationUse, sinks...) != nil, nil
 }
 
 // hideSinkAddresses removes from the answer every address which hidesAddress keeps from the token. branch is the branch
@@ -160,13 +169,29 @@ func (s *service) hideSinkAddresses(
 	return nil
 }
 
-// refuseCustomRolesWithSinks refuses a person with custom roles only an operation on a source which reaches its sinks.
+// refuseCustomRolesWithSinks refuses a person with custom roles only an operation on a source which reaches its sinks,
+// unless sinks are open to them and Connection gives them every one.
 // change names the operation in the error.
 func (s *service) refuseCustomRolesWithSinks(
 	ctx context.Context, token keboola.Token, source key.SourceKey, change string,
 ) error {
 	if !isCustomRolesOnly(token) {
 		return nil
+	}
+
+	if s.sinksOpen() {
+		sinks, err := s.ownedSinks(ctx, source)
+		if err != nil {
+			return err
+		}
+		operation := records.OperationUse
+		switch change {
+		case "a delete":
+			operation = records.OperationDelete
+		case "a disable":
+			operation = records.OperationDisable
+		}
+		return s.checkSinks(ctx, source.BranchKey, operation, sinks...)
 	}
 
 	fed, err := s.hasSinks(ctx, source)

@@ -27,6 +27,7 @@ type sinkRecords struct {
 
 // recordClient is what the lifecycle of records asks of Connection.
 type recordClient interface {
+	Check(ctx context.Context, projectID, branchID int, tableIDs []string, operation records.Operation, proof records.Proof) error
 	Create(ctx context.Context, request records.CreateRequest, proof records.Proof) (records.Record, error)
 	Revoke(ctx context.Context, recordID int) error
 	RetireOldToken(ctx context.Context, projectID int, sourceID, sinkID, oldToken string) error

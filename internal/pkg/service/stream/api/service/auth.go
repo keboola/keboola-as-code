@@ -18,7 +18,9 @@ import (
 // Storage token for a Keboola table sink (tokenForSink/deleteToken), directly
 // or via the source->sink cascade. Those endpoints persist a Storage token for
 // the background execution of the sink, so a programmatic token must be
-// exchanged via the auth-bridge there, never passed on as a bearer.
+// exchanged via the auth-bridge there, never passed on as a bearer. The exception
+// is a person with custom roles only, whose sinks run on authority records and
+// who gets no stored token.
 //
 // The function fails closed: only the explicitly allowlisted bearer-safe
 // endpoints return false, anything else - a missing, renamed, or newly added
@@ -81,7 +83,9 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 	// master token then, once the token detail is known.
 	if pubReqScp.AuthzCheckEnabled() {
 		scopeOpts = append(scopeOpts, dependencies.AllowNonMasterToken())
-		if cascadesToSinks(method) {
+		// Their sinks run on records, so no operation of theirs needs a Storage token of a sink, and their own bearer
+		// is what Storage judges.
+		if cascadesToSinks(method) || (s.sinksOpen() && isSinkMethod(method)) {
 			scopeOpts = append(scopeOpts, dependencies.BearerForCustomRolesOnly())
 		}
 	}

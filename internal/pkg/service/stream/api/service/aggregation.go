@@ -22,14 +22,18 @@ func (s *service) AggregationSources(ctx context.Context, d dependencies.BranchR
 		return nil, err
 	}
 
-	// A person with custom roles only reads no sink, and no address of a source which has one.
-	if isCustomRolesOnly(d.StorageAPIToken()) {
-		err = s.hideAggregatedSinkAddresses(ctx, d.StorageAPIToken(), d.BranchKey(), response.Sources)
-	} else {
-		err = s.addSinksToAggregationResponse(ctx, d, response)
+	// A person with custom roles only reads no sink while sinks are closed to them, and those of their buckets while
+	// they are open; the address of a source they read only by the rule of hidesAddress.
+	custom := isCustomRolesOnly(d.StorageAPIToken())
+	if custom {
+		if err := s.hideAggregatedSinkAddresses(ctx, d.StorageAPIToken(), d.BranchKey(), response.Sources); err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
+	if !custom || s.sinksOpen() {
+		if err := s.addSinksToAggregationResponse(ctx, d, response); err != nil {
+			return nil, err
+		}
 	}
 
 	return response, err
@@ -68,6 +72,11 @@ func (s *service) addSinksToAggregationResponse(ctx context.Context, d dependenc
 		return err
 	}
 
+	may, err := s.sinkFilter(ctx, d.StorageAPIToken(), d.KeboolaProjectAPI(), d.BranchKey())
+	if err != nil {
+		return err
+	}
+
 	// Add sinks to response
 	for _, source := range response.Sources {
 		sourceKey := key.SourceKey{
@@ -81,7 +90,7 @@ func (s *service) addSinksToAggregationResponse(ctx context.Context, d dependenc
 		}
 
 		for _, sink := range sourceWithSinks.Sinks {
-			if sink == nil {
+			if sink == nil || sink.Sink == nil || !may(*sink.Sink) {
 				continue
 			}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
@@ -501,8 +502,14 @@ func (s *service) TestSource(ctx context.Context, d dependencies.SourceRequestSc
 	}
 
 	// The result shows every sink of the source. A limited token is here only for a person with custom roles, who
-	// reads no sink.
-	if isCustomRolesOnly(d.StorageAPIToken()) && len(sinks) > 0 {
+	// reads no sink while sinks are closed to them, and those of their buckets while they are open.
+	if isCustomRolesOnly(d.StorageAPIToken()) && s.sinksOpen() && len(sinks) > 0 {
+		may, err := s.sinkFilter(ctx, d.StorageAPIToken(), d.KeboolaProjectAPI(), d.BranchKey())
+		if err != nil {
+			return nil, err
+		}
+		sinks = slices.DeleteFunc(sinks, func(sink definition.Sink) bool { return !may(sink) })
+	} else if isCustomRolesOnly(d.StorageAPIToken()) && len(sinks) > 0 {
 		return nil, svcerrors.NewForbiddenError(errors.New(
 			"custom roles allow to manage sources only, testing a source with sinks needs a role in the project",
 		))
@@ -561,12 +568,16 @@ func (s *service) SourceStatisticsClear(ctx context.Context, d dependencies.Sour
 		return err
 	}
 
-	// A person with custom roles only reaches no sink, so there are no statistics to reset for them.
-	if isCustomRolesOnly(d.StorageAPIToken()) {
+	// While sinks are closed to a person with custom roles only, there are no statistics to reset for them.
+	if isCustomRolesOnly(d.StorageAPIToken()) && !s.sinksOpen() {
 		return s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a clear of the statistics")
 	}
 
 	return s.withSinksLock(ctx, d.SourceKey(), func(lock *etcdop.Mutex) error {
+		if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a clear of the statistics"); err != nil {
+			return err
+		}
+
 		sinks, err := s.definition.Sink().List(d.SourceKey()).Do(ctx).All()
 		if err != nil {
 			return err
