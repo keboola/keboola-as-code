@@ -64,21 +64,21 @@ func (b *Bridge) deleteToken(api *keboola.AuthorizedAPI, sinkKey key.SinkKey) *o
 			return b.schema.Token().ForSink(sinkKey).GetOrErr(b.client).WithResultTo(&oldToken)
 		}).
 		Write(func(ctx context.Context) op.Op {
-			// Delete old token
-			tokenID := oldToken.ID()
-			ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", tokenID))
-			b.logger.Info(ctx, "deleting token")
-			err := api.DeleteTokenRequest(tokenID).SendOrErr(ctx)
-			// ErrorOp is not critical, log it only
-			if err != nil {
-				err = errors.Errorf(`cannot delete token: %w`, err)
-				b.logger.Warn(ctx, err.Error())
-			}
+			// A write can be refused, so the token is deleted in Storage only once it is committed.
+			forget := op.Txn(b.client).Then(b.schema.Token().ForSink(sinkKey).Delete(b.client))
+			return onCommit(forget, func() {
+				tokenID := oldToken.ID()
+				ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", tokenID))
+				b.logger.Info(ctx, "deleting token")
+				if err := api.DeleteTokenRequest(tokenID).SendOrErr(ctx); err != nil {
+					// ErrorOp is not critical, log it only
+					err = errors.Errorf(`cannot delete token: %w`, err)
+					b.logger.Warn(ctx, err.Error())
+					return
+				}
 
-			b.logger.Info(ctx, "deleted token")
-
-			// Delete token from database
-			return b.schema.Token().ForSink(sinkKey).Delete(b.client)
+				b.logger.Info(ctx, "deleted token")
+			})
 		})
 }
 
