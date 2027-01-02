@@ -11,6 +11,7 @@ import (
 	"github.com/keboola/keboola-as-code/internal/pkg/idgenerator"
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/iterator"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/task"
 	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
@@ -253,10 +254,11 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 			// AND already-soft-deleted - so their destination tables are included in cleanup.
 			var ownedSinks []definition.Sink
 			// A person with custom roles only deletes a source without sinks: there is nothing to clean up, and the
-			// write takes the lock of the sinks itself.
+			// write takes the lock of the sinks itself. A cascade holds it until the cleanup ends.
+			var held *etcdop.Mutex
 			if cascade && !isCustomRolesOnly(d.StorageAPIToken()) {
 				var unlock func()
-				unlock, ownedSinks, err = s.lockAndListAllSinks(ctx, d.SourceKey())
+				held, unlock, ownedSinks, err = s.lockAndListAllSinks(ctx, d.SourceKey())
 				if unlock != nil {
 					defer unlock()
 				}
@@ -264,7 +266,11 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 
 			if err == nil {
 				write := s.definition.Source().SoftDelete(d.SourceKey(), s.clock.Now(), d.RequestUser())
-				source, err = s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), "a delete", write)
+				if held != nil {
+					source, err = write.RequireLock(held).Do(ctx).ResultOrErr()
+				} else {
+					source, err = s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), "a delete", write)
+				}
 			}
 
 			formatMsg := func(err error) string {
@@ -335,14 +341,14 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 	return s.mapper.NewTaskResponse(t)
 }
 
-// lockAndListAllSinks acquires the same distlock that sink create/update uses (see sink.go) and
-// returns every sink belonging to the source, the deleted ones too. The returned unlock function
-// (non-nil iff the lock was acquired) MUST be deferred by the caller so it releases the lock when
-// the surrounding operation ends.
-func (s *service) lockAndListAllSinks(ctx context.Context, sourceKey key.SourceKey) (unlock func(), sinks []definition.Sink, err error) {
-	lock := s.locks.NewMutex(sinksLockName(sourceKey))
+// lockAndListAllSinks acquires the lock of the sinks of the source and returns it with every sink
+// belonging to the source, the deleted ones too. The returned unlock function (non-nil iff the lock
+// was acquired) MUST be deferred by the caller so it releases the lock when the surrounding
+// operation ends.
+func (s *service) lockAndListAllSinks(ctx context.Context, sourceKey key.SourceKey) (lock *etcdop.Mutex, unlock func(), sinks []definition.Sink, err error) {
+	lock = s.locks.NewMutex(sinksLockName(sourceKey))
 	if err = lock.Lock(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	unlock = func() {
 		if uErr := lock.Unlock(ctx); uErr != nil {
@@ -351,7 +357,7 @@ func (s *service) lockAndListAllSinks(ctx context.Context, sourceKey key.SourceK
 	}
 
 	sinks, err = s.ownedSinks(ctx, sourceKey)
-	return unlock, sinks, err
+	return lock, unlock, sinks, err
 }
 
 // purgeSourceDefinitions hard-deletes the source and all its sinks from etcd (after a preceding

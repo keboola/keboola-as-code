@@ -36,9 +36,7 @@ type sourceOperation struct {
 	name string
 	// deleted means the operation runs over a deleted source.
 	deleted bool
-	// locksForAll means the operation takes the lock of the sinks for a role holder too.
-	locksForAll bool
-	call        func(context.Context, *service, taskScope) (*api.Task, error)
+	call    func(context.Context, *service, taskScope) (*api.Task, error)
 }
 
 // onceClock runs a hook the first time the time is read.
@@ -84,7 +82,7 @@ func sourceOperations() []sourceOperation {
 		{name: "delete", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
 			return s.DeleteSource(ctx, d, &api.DeleteSourcePayload{})
 		}},
-		{name: "cascade delete", locksForAll: true, call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+		{name: "cascade delete", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
 			return s.DeleteSource(ctx, d, &api.DeleteSourcePayload{Cascade: true})
 		}},
 		{name: "disable", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
@@ -99,16 +97,13 @@ func sourceOperations() []sourceOperation {
 	}
 }
 
-// A sink created after the first check and before the write is found by the second one, which shares the lock a new sink
-// is created under. A role holder takes no lock: the operation ends while it is held.
+// Every operation waits for the lock a sink is changed under. For a person with custom roles only, a sink created after
+// the first check and before the write is found by the second one; a role holder is not asked about sinks.
 func TestSourceOperations_ASinkCreatedMeanwhileIsFound(t *testing.T) {
 	t.Parallel()
 
 	for _, operation := range sourceOperations() {
 		for _, person := range []bool{true, false} {
-			if !person && operation.locksForAll {
-				continue
-			}
 			name := operation.name + ", a role holder"
 			if person {
 				name = operation.name + ", custom roles only"
@@ -261,17 +256,7 @@ func raceWithNewSink(t *testing.T, operation sourceOperation, person bool) {
 
 	outcome := start(ctx, svc, d, operation)
 
-	if !person {
-		select {
-		case got := <-outcome:
-			assert.Empty(t, got)
-		case <-time.After(20 * time.Second):
-			t.Fatal("a role holder waits for the lock")
-		}
-		return
-	}
-
-	// The first check found no sink and the write waits for the lock.
+	// The write waits for the lock; for custom roles only the first check found no sink.
 	select {
 	case got := <-outcome:
 		t.Fatalf("ended while the lock is held: %q", got)
@@ -290,7 +275,11 @@ func raceWithNewSink(t *testing.T, operation sourceOperation, person bool) {
 
 	select {
 	case got := <-outcome:
-		assert.Contains(t, strings.ToLower(got), "of a source with sinks needs a role in the project")
+		if person {
+			assert.Contains(t, strings.ToLower(got), "of a source with sinks needs a role in the project")
+		} else {
+			assert.Empty(t, got)
+		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("the operation does not end")
 	}

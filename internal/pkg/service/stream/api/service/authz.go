@@ -11,6 +11,7 @@ import (
 
 	commonDeps "github.com/keboola/keboola-as-code/internal/pkg/service/common/dependencies"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/iterator"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/op"
 	api "github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
@@ -210,29 +211,18 @@ func (s *service) ownedSinks(ctx context.Context, source key.SourceKey) ([]defin
 	return append(live, deleted...), nil
 }
 
-// sinksLockName is the lock under which the sinks of a source are created and changed.
+// sinksLockName is the lock of the sinks of a source.
 func sinksLockName(source key.SourceKey) string {
 	return fmt.Sprintf("api.source.sinks.%s", source)
 }
 
-// writeSource writes a source. change names an operation which must not reach a sink, empty for any other. For a person
-// with custom roles only such an operation is checked once more under the lock under which sinks of the source are
-// created, and the write requires that lock. A task holds its own lock already and nobody waits for one of those, so
-// this is the only lock a write waits for.
-func (s *service) writeSource(
-	ctx context.Context,
-	token keboola.Token,
-	source key.SourceKey,
-	change string,
-	write *op.AtomicOp[definition.Source],
-) (definition.Source, error) {
-	if change == "" || !isCustomRolesOnly(token) {
-		return write.Do(ctx).ResultOrErr()
-	}
-
+// withSinksLock runs a change of a source or of one of its sinks under the lock of the sinks of the source. Every such
+// change takes it and requires it in its write, so what is checked under it stays so until the write. A task holds its
+// own lock already and nobody waits for one of those, so this is the only lock a change waits for.
+func (s *service) withSinksLock(ctx context.Context, source key.SourceKey, change func(*etcdop.Mutex) error) error {
 	lock := s.locks.NewMutex(sinksLockName(source))
 	if err := lock.Lock(ctx); err != nil {
-		return definition.Source{}, err
+		return err
 	}
 	defer func() {
 		if err := lock.Unlock(context.WithoutCancel(ctx)); err != nil {
@@ -240,10 +230,28 @@ func (s *service) writeSource(
 		}
 	}()
 
-	if err := s.refuseCustomRolesWithSinks(ctx, token, source, change); err != nil {
-		return definition.Source{}, err
-	}
-	return write.RequireLock(lock).Do(ctx).ResultOrErr()
+	return change(lock)
+}
+
+// writeSource writes a source. change names an operation which must not reach a sink, empty for any other. For a person
+// with custom roles only such an operation is checked once more under the lock of the sinks.
+func (s *service) writeSource(
+	ctx context.Context,
+	token keboola.Token,
+	source key.SourceKey,
+	change string,
+	write *op.AtomicOp[definition.Source],
+) (result definition.Source, err error) {
+	err = s.withSinksLock(ctx, source, func(lock *etcdop.Mutex) error {
+		if change != "" {
+			if err := s.refuseCustomRolesWithSinks(ctx, token, source, change); err != nil {
+				return err
+			}
+		}
+		result, err = write.RequireLock(lock).Do(ctx).ResultOrErr()
+		return err
+	})
+	return result, err
 }
 
 // authorizeWrite decides whether the request may create, change or delete a source or a sink.

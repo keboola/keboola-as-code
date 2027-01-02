@@ -11,6 +11,7 @@ import (
 
 	"github.com/keboola/keboola-as-code/internal/pkg/log"
 	svcerrors "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/iterator"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/task"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
@@ -46,21 +47,10 @@ func (s *service) CreateSink(ctx context.Context, d dependencies.SourceRequestSc
 		ProjectID: d.ProjectID(),
 		ObjectKey: sink.SinkKey,
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
-			// Lock: create/modify only one sink per source at a time
-			lock := s.locks.NewMutex(sinksLockName(sink.SourceKey))
-			if err := lock.Lock(ctx); err != nil {
-				return task.ErrResult(err)
-			}
-			defer func() {
-				if err := lock.Unlock(ctx); err != nil {
-					s.logger.Warnf(ctx, "cannot unlock lock %q: %s", lock.Key(), err)
-				}
-			}()
-
-			// Create sink
-			op := s.definition.Sink().Create(&sink, s.clock.Now(), d.RequestUser(), "New sink.")
-			op = op.RequireLock(lock)
-			if err := op.Do(ctx).Err(); err != nil {
+			err := s.withSinksLock(ctx, sink.SourceKey, func(lock *etcdop.Mutex) error {
+				return s.definition.Sink().Create(&sink, s.clock.Now(), d.RequestUser(), "New sink.").RequireLock(lock).Do(ctx).Err()
+			})
+			if err != nil {
 				return task.ErrResult(err)
 			}
 
@@ -151,19 +141,11 @@ func (s *service) UpdateSink(ctx context.Context, d dependencies.SinkRequestScop
 		ProjectID: d.ProjectID(),
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
-			// Lock: create/modify only one sink per source at a time
-			lock := s.locks.NewMutex(sinksLockName(sink.SourceKey))
-			if err := lock.Lock(ctx); err != nil {
-				return task.ErrResult(err)
-			}
-			defer func() {
-				if err := lock.Unlock(ctx); err != nil {
-					s.logger.Warnf(ctx, "cannot unlock lock %q: %s", lock.Key(), err)
-				}
-			}()
-
 			// Update the sink, with retries on a collision
-			if err := s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).Do(ctx).Err(); err != nil {
+			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				return s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).RequireLock(lock).Do(ctx).Err()
+			})
+			if err != nil {
 				return task.ErrResult(err)
 			}
 
@@ -196,7 +178,9 @@ func (s *service) DeleteSink(ctx context.Context, d dependencies.SinkRequestScop
 		ProjectID: d.ProjectID(),
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
-			err := s.definition.Sink().SoftDelete(d.SinkKey(), s.clock.Now(), d.RequestUser()).Do(ctx).Err()
+			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				return s.definition.Sink().SoftDelete(d.SinkKey(), s.clock.Now(), d.RequestUser()).RequireLock(lock).Do(ctx).Err()
+			})
 			if err != nil {
 				return task.ErrResult(err)
 			}
@@ -259,7 +243,9 @@ func (s *service) UpdateSinkSettings(ctx context.Context, d dependencies.SinkReq
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			// Update the sink, with retries on a collision
-			err := s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).Do(ctx).Err()
+			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				return s.definition.Sink().Update(d.SinkKey(), s.clock.Now(), d.RequestUser(), changeDesc, update).RequireLock(lock).Do(ctx).Err()
+			})
 			if err != nil {
 				return task.ErrResult(err)
 			}
@@ -384,7 +370,10 @@ func (s *service) DisableSink(ctx context.Context, d dependencies.SinkRequestSco
 		ProjectID: d.ProjectID(),
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
-			if err := s.definition.Sink().Disable(d.SinkKey(), d.Clock().Now(), d.RequestUser(), "API").Do(ctx).Err(); err != nil {
+			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				return s.definition.Sink().Disable(d.SinkKey(), d.Clock().Now(), d.RequestUser(), "API").RequireLock(lock).Do(ctx).Err()
+			})
+			if err != nil {
 				return task.ErrResult(err)
 			}
 
@@ -416,7 +405,10 @@ func (s *service) EnableSink(ctx context.Context, d dependencies.SinkRequestScop
 		ProjectID: d.ProjectID(),
 		ObjectKey: d.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
-			if err := s.definition.Sink().Enable(d.SinkKey(), d.Clock().Now(), d.RequestUser()).Do(ctx).Err(); err != nil {
+			err := s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				return s.definition.Sink().Enable(d.SinkKey(), d.Clock().Now(), d.RequestUser()).RequireLock(lock).Do(ctx).Err()
+			})
+			if err != nil {
 				return task.ErrResult(err)
 			}
 
@@ -451,7 +443,10 @@ func (s *service) UndeleteSink(ctx context.Context, scope dependencies.SinkReque
 		ProjectID: scope.ProjectID(),
 		ObjectKey: scope.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
-			if err := s.definition.Sink().Undelete(scope.SinkKey(), scope.Clock().Now(), scope.RequestUser()).Do(ctx).Err(); err != nil {
+			err := s.withSinksLock(ctx, scope.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				return s.definition.Sink().Undelete(scope.SinkKey(), scope.Clock().Now(), scope.RequestUser()).RequireLock(lock).Do(ctx).Err()
+			})
+			if err != nil {
 				return task.ErrResult(err)
 			}
 			result := task.OkResult("Sink has been undeleted successfully.")
@@ -510,7 +505,10 @@ func (s *service) RollbackSinkVersion(ctx context.Context, scope dependencies.Si
 		ProjectID: scope.ProjectID(),
 		ObjectKey: scope.SinkKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
-			if err = s.definition.Sink().RollbackVersion(scope.SinkKey(), s.clock.Now(), scope.RequestUser(), payload.VersionNumber).Do(ctx).Err(); err != nil {
+			err := s.withSinksLock(ctx, scope.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+				return s.definition.Sink().RollbackVersion(scope.SinkKey(), s.clock.Now(), scope.RequestUser(), payload.VersionNumber).RequireLock(lock).Do(ctx).Err()
+			})
+			if err != nil {
 				return task.ErrResult(err)
 			}
 

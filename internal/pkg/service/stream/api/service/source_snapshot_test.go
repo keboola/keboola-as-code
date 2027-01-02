@@ -155,7 +155,7 @@ func TestLockAndListAllSinks_ListsADeletedSink(t *testing.T) {
 	sinkKey := sinkOf(t, d)
 	require.NoError(t, d.project.DefinitionRepository().Sink().SoftDelete(sinkKey, now, by).Do(t.Context()).Err())
 
-	unlock, owned, err := svc.lockAndListAllSinks(t.Context(), d.key)
+	_, unlock, owned, err := svc.lockAndListAllSinks(t.Context(), d.key)
 
 	require.NoError(t, err)
 	defer unlock()
