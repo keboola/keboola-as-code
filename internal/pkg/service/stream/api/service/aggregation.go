@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 
+	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
+
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/iterator"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/api/gen/stream"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
@@ -22,7 +24,7 @@ func (s *service) AggregationSources(ctx context.Context, d dependencies.BranchR
 
 	// A person with custom roles only reads no sink, and no address of a source which has one.
 	if isCustomRolesOnly(d.StorageAPIToken()) {
-		err = s.hideAggregatedSinkAddresses(ctx, d.BranchKey(), response.Sources)
+		err = s.hideAggregatedSinkAddresses(ctx, d.StorageAPIToken(), d.BranchKey(), response.Sources)
 	} else {
 		err = s.addSinksToAggregationResponse(ctx, d, response)
 	}
@@ -33,16 +35,16 @@ func (s *service) AggregationSources(ctx context.Context, d dependencies.BranchR
 	return response, err
 }
 
-// hideAggregatedSinkAddresses removes the address of every source which has a sink, a deleted one too.
+// hideAggregatedSinkAddresses removes from the aggregation every address which hidesAddress keeps from the token.
 func (s *service) hideAggregatedSinkAddresses(
-	ctx context.Context, branch key.BranchKey, sources []*stream.AggregatedSource,
+	ctx context.Context, token keboola.Token, branch key.BranchKey, sources []*stream.AggregatedSource,
 ) error {
 	for _, source := range sources {
-		fed, err := s.hasSinks(ctx, key.SourceKey{BranchKey: branch, SourceID: source.SourceID})
+		hidden, err := s.hidesAddress(ctx, token, key.SourceKey{BranchKey: branch, SourceID: source.SourceID})
 		if err != nil {
 			return err
 		}
-		if fed {
+		if hidden {
 			source.HTTP, source.Otlp = nil, nil
 		}
 	}

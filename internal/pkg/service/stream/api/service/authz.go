@@ -110,7 +110,7 @@ func (s *service) admit(
 	// from custom roles in a project with a protected default branch, and Stream works there only.
 	if announcesByEvent(method) && slices.Contains(token.Owner.Features, featureProtectedDefaultBranch) {
 		return false, svcerrors.NewForbiddenError(errors.New(
-			"custom roles cannot create, delete, disable or enable a source in a project with a protected default branch",
+			"custom roles cannot create, delete, undelete, disable or enable a source in a project with a protected default branch",
 		))
 	}
 
@@ -131,22 +131,27 @@ func isCustomRolesOnly(token keboola.Token) bool {
 	return token.IsCustomRoleToken && !token.IsMaster
 }
 
-// hideSinkAddresses removes the address of every source which has a sink, a deleted one too, from an answer to a person
-// with custom roles only: the address holds the secret which lets records into those sinks, which this person may not
-// manage. branch is the branch of the sources.
+// hidesAddress reports a source whose address is kept from the token: a person with custom roles only reads none of a
+// source which has a sink, a deleted one too, as the address holds the secret which lets records into those sinks, which
+// this person may not manage.
+func (s *service) hidesAddress(ctx context.Context, token keboola.Token, source key.SourceKey) (bool, error) {
+	if !isCustomRolesOnly(token) {
+		return false, nil
+	}
+	return s.hasSinks(ctx, source)
+}
+
+// hideSinkAddresses removes from the answer every address which hidesAddress keeps from the token. branch is the branch
+// of the sources.
 func (s *service) hideSinkAddresses(
 	ctx context.Context, token keboola.Token, branch key.BranchKey, sources ...*api.Source,
 ) error {
-	if !isCustomRolesOnly(token) {
-		return nil
-	}
-
 	for _, source := range sources {
-		fed, err := s.hasSinks(ctx, key.SourceKey{BranchKey: branch, SourceID: source.SourceID})
+		hidden, err := s.hidesAddress(ctx, token, key.SourceKey{BranchKey: branch, SourceID: source.SourceID})
 		if err != nil {
 			return err
 		}
-		if fed {
+		if hidden {
 			source.HTTP, source.Otlp = nil, nil
 		}
 	}
