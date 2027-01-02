@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/keboola/go-cloud-encrypt/pkg/cloudencrypt"
+	sdkClient "github.com/keboola/keboola-sdk-go/v2/pkg/client"
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 
 	serviceError "github.com/keboola/keboola-as-code/internal/pkg/service/common/errors"
@@ -43,7 +44,9 @@ func newSinkRecords(d dependencies, config keboolasink.RecordsConfig) (*sinkReco
 	}
 
 	// No debug and no dump output, whatever the configuration says.
-	httpClient := httpclient.New(httpclient.WithTelemetry(d.Telemetry()))
+	tokens := records.NewProvider(client, d.Clock(), config.RefreshBefore)
+	httpClient := httpclient.New(httpclient.WithTelemetry(d.Telemetry())).
+		WithTransport(records.NewRenewingTransport(sdkClient.HTTP2Transport(), tokens))
 	ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
 	defer cancel()
 	index, err := keboola.APIIndex(ctx, d.StorageAPIHost(), keboola.WithClient(&httpClient))
@@ -53,7 +56,7 @@ func newSinkRecords(d dependencies, config keboolasink.RecordsConfig) (*sinkReco
 
 	return &sinkRecords{
 		client: client,
-		tokens: records.NewProvider(client, d.Clock(), config.RefreshBefore),
+		tokens: tokens,
 		api:    keboola.NewPublicAPIFromIndex(d.StorageAPIHost(), index, keboola.WithClient(&httpClient)),
 	}, nil
 }
