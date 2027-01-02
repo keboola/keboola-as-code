@@ -230,6 +230,9 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 	if err := s.sourceMustExist(ctx, d.SourceKey()); err != nil {
 		return nil, err
 	}
+	if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a delete"); err != nil {
+		return nil, err
+	}
 
 	cascade := payload.Cascade
 
@@ -249,7 +252,9 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 			// (sink.go uses the same lock key) and capture every sink the source owns - active
 			// AND already-soft-deleted - so their destination tables are included in cleanup.
 			var ownedSinks []definition.Sink
-			if cascade {
+			// A person with custom roles only deletes a source without sinks: there is nothing to clean up, and the
+			// write takes the lock of the sinks itself.
+			if cascade && !isCustomRolesOnly(d.StorageAPIToken()) {
 				var unlock func()
 				unlock, ownedSinks, err = s.lockAndListAllSinks(ctx, d.SourceKey())
 				if unlock != nil {
@@ -258,7 +263,8 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 			}
 
 			if err == nil {
-				source, err = s.definition.Source().SoftDelete(d.SourceKey(), s.clock.Now(), d.RequestUser()).Do(ctx).ResultOrErr()
+				write := s.definition.Source().SoftDelete(d.SourceKey(), s.clock.Now(), d.RequestUser())
+				source, err = s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), "a delete", write)
 			}
 
 			formatMsg := func(err error) string {
@@ -543,6 +549,11 @@ func (s *service) SourceStatisticsClear(ctx context.Context, d dependencies.Sour
 		return err
 	}
 
+	// A person with custom roles only reaches no sink, so there are no statistics to reset for them.
+	if isCustomRolesOnly(d.StorageAPIToken()) {
+		return s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a clear of the statistics")
+	}
+
 	sinks, err := s.definition.Sink().List(d.SourceKey()).Do(ctx).All()
 	if err != nil {
 		return err
@@ -570,6 +581,10 @@ func (s *service) DisableSource(ctx context.Context, d dependencies.SourceReques
 		return nil, err
 	}
 
+	if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a disable"); err != nil {
+		return nil, err
+	}
+
 	// Disable source in a task
 	t, err := s.startTask(ctx, taskConfig{
 		Type:      "disable.source",
@@ -578,7 +593,8 @@ func (s *service) DisableSource(ctx context.Context, d dependencies.SourceReques
 		ObjectKey: d.SourceKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			start := time.Now()
-			source, err := s.definition.Source().Disable(d.SourceKey(), d.Clock().Now(), d.RequestUser(), "API").Do(ctx).ResultOrErr()
+			write := s.definition.Source().Disable(d.SourceKey(), d.Clock().Now(), d.RequestUser(), "API")
+			source, err := s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), "a disable", write)
 			formatMsg := func(err error) string {
 				if err != nil {
 					return "Source disable failed."
@@ -599,8 +615,8 @@ func (s *service) DisableSource(ctx context.Context, d dependencies.SourceReques
 					bridge.Params{
 						ProjectID:  d.ProjectID(),
 						BranchID:   d.Branch().BranchID,
-						SourceID:   source.SourceID,
-						SourceKey:  source.SourceKey,
+						SourceID:   d.SourceKey().SourceID,
+						SourceKey:  d.SourceKey(),
 						SourceName: source.Name,
 					},
 				)
@@ -634,6 +650,10 @@ func (s *service) EnableSource(ctx context.Context, d dependencies.SourceRequest
 		return nil, err
 	}
 
+	if err := s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "an enable"); err != nil {
+		return nil, err
+	}
+
 	// Enable source in a task
 	t, err := s.startTask(ctx, taskConfig{
 		Type:      "enable.source",
@@ -642,7 +662,8 @@ func (s *service) EnableSource(ctx context.Context, d dependencies.SourceRequest
 		ObjectKey: d.SourceKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			start := time.Now()
-			source, err := s.definition.Source().Enable(d.SourceKey(), d.Clock().Now(), d.RequestUser()).Do(ctx).ResultOrErr()
+			write := s.definition.Source().Enable(d.SourceKey(), d.Clock().Now(), d.RequestUser())
+			source, err := s.writeSource(ctx, d.StorageAPIToken(), d.SourceKey(), "an enable", write)
 			formatMsg := func(err error) string {
 				if err != nil {
 					return "Source enable failed."
@@ -663,8 +684,8 @@ func (s *service) EnableSource(ctx context.Context, d dependencies.SourceRequest
 					bridge.Params{
 						ProjectID:  d.ProjectID(),
 						BranchID:   d.Branch().BranchID,
-						SourceID:   source.SourceID,
-						SourceKey:  source.SourceKey,
+						SourceID:   d.SourceKey().SourceID,
+						SourceKey:  d.SourceKey(),
 						SourceName: source.Name,
 					},
 				)
@@ -740,6 +761,10 @@ func (s *service) UndeleteSource(ctx context.Context, scope dependencies.SourceR
 		return nil, err
 	}
 
+	if err := s.refuseCustomRolesWithSinks(ctx, scope.StorageAPIToken(), scope.SourceKey(), "an undelete"); err != nil {
+		return nil, err
+	}
+
 	// Undelete source in a task
 	t, err := s.startTask(ctx, taskConfig{
 		Type:      "undelete.source",
@@ -748,7 +773,8 @@ func (s *service) UndeleteSource(ctx context.Context, scope dependencies.SourceR
 		ObjectKey: scope.SourceKey(),
 		Operation: func(ctx context.Context, logger log.Logger) task.Result {
 			start := time.Now()
-			source, err := s.definition.Source().Undelete(scope.SourceKey(), scope.Clock().Now(), scope.RequestUser()).Do(ctx).ResultOrErr()
+			write := s.definition.Source().Undelete(scope.SourceKey(), scope.Clock().Now(), scope.RequestUser())
+			source, err := s.writeSource(ctx, scope.StorageAPIToken(), scope.SourceKey(), "an undelete", write)
 			formatMsg := func(err error) string {
 				if err != nil {
 					return "Source undelete failed."
@@ -769,8 +795,8 @@ func (s *service) UndeleteSource(ctx context.Context, scope dependencies.SourceR
 					bridge.Params{
 						ProjectID:  scope.ProjectID(),
 						BranchID:   scope.Branch().BranchID,
-						SourceID:   source.SourceID,
-						SourceKey:  source.SourceKey,
+						SourceID:   scope.SourceKey().SourceID,
+						SourceKey:  scope.SourceKey(),
 						SourceName: source.Name,
 					},
 				)

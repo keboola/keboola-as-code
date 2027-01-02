@@ -32,7 +32,7 @@ func requiresStorageTokenExchange(method string) bool {
 		"ApiRootIndex", "ApiVersionIndex", "HealthCheck",
 		methodCreateSource, methodUpdateSource, "ListSources", "ListDeletedSources",
 		"GetSource", "GetSourceSettings", methodUpdateSourceSettings, "TestSource",
-		"SourceStatisticsClear", methodRotateSourceSecret,
+		methodSourceStatisticsClear, methodRotateSourceSecret,
 		"ListSourceVersions", "SourceVersionDetail", methodRollbackSourceVersion,
 		"GetSink", "GetSinkSettings", "ListSinks", "ListDeletedSinks",
 		"SinkStatisticsTotal", "SinkStatisticsFiles", "SinkStatisticsClear",
@@ -45,6 +45,17 @@ func requiresStorageTokenExchange(method string) bool {
 		// that cascade to their sinks or delete the source subtree, and any
 		// unknown method take the auth-bridge exchange.
 		return true
+	}
+}
+
+// cascadesToSinks reports an endpoint of a source which acts on its sinks. A person with custom roles only calls it for
+// a source without a sink.
+func cascadesToSinks(method string) bool {
+	switch method {
+	case methodDeleteSource, methodDisableSource, methodEnableSource, methodUndeleteSource:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -69,6 +80,9 @@ func (s *service) APIKeyAuth(ctx context.Context, tokenStr string, scheme *secur
 	// master token then, once the token detail is known.
 	if pubReqScp.AuthzCheckEnabled() {
 		scopeOpts = append(scopeOpts, dependencies.AllowNonMasterToken())
+		if cascadesToSinks(method) {
+			scopeOpts = append(scopeOpts, dependencies.BearerForCustomRolesOnly())
+		}
 	}
 	prjReqScp, err := dependencies.NewProjectRequestScope(ctx, pubReqScp, tokenStr, scopeOpts...)
 	if err != nil {

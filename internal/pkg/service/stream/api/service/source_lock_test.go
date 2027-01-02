@@ -36,7 +36,9 @@ type sourceOperation struct {
 	name string
 	// deleted means the operation runs over a deleted source.
 	deleted bool
-	call    func(context.Context, *service, taskScope) (*api.Task, error)
+	// locksForAll means the operation takes the lock of the sinks for a role holder too.
+	locksForAll bool
+	call        func(context.Context, *service, taskScope) (*api.Task, error)
 }
 
 // onceClock runs a hook the first time the time is read.
@@ -79,6 +81,21 @@ func sourceOperations() []sourceOperation {
 		{name: "rollback", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
 			return s.RollbackSourceVersion(ctx, d, &api.RollbackSourceVersionPayload{VersionNumber: 1})
 		}},
+		{name: "delete", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			return s.DeleteSource(ctx, d, &api.DeleteSourcePayload{})
+		}},
+		{name: "cascade delete", locksForAll: true, call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			return s.DeleteSource(ctx, d, &api.DeleteSourcePayload{Cascade: true})
+		}},
+		{name: "disable", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			return s.DisableSource(ctx, d, &api.DisableSourcePayload{})
+		}},
+		{name: "enable", call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			return s.EnableSource(ctx, d, &api.EnableSourcePayload{})
+		}},
+		{name: "undelete", deleted: true, call: func(ctx context.Context, s *service, d taskScope) (*api.Task, error) {
+			return s.UndeleteSource(ctx, d, &api.UndeleteSourcePayload{})
+		}},
 	}
 }
 
@@ -89,6 +106,9 @@ func TestSourceOperations_ASinkCreatedMeanwhileIsFound(t *testing.T) {
 
 	for _, operation := range sourceOperations() {
 		for _, person := range []bool{true, false} {
+			if !person && operation.locksForAll {
+				continue
+			}
 			name := operation.name + ", a role holder"
 			if person {
 				name = operation.name + ", custom roles only"

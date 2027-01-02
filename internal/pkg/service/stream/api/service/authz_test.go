@@ -63,14 +63,19 @@ func (f *fakeAuthz) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	body, _ := io.ReadAll(req.Body)
 	status, answer := f.status, f.body
-	if strings.HasSuffix(req.URL.Path, "/auth-bridge/resolve-storage-token") {
+	exchange := strings.HasSuffix(req.URL.Path, "/auth-bridge/resolve-storage-token")
+	switch {
+	case exchange && isCustomRolesOnly(*f.exchanged):
+		// Stream has no scope of role tokens, and a role without rights in Storage gets none with it.
+		status, answer = http.StatusForbidden, `{"code":"authz.roleTokenScopeRequired"}`
+	case exchange:
 		detail, err := json.Marshal(f.exchanged)
 		if err != nil {
 			return nil, err
 		}
 		status, answer = http.StatusOK,
 			`{"storageToken":"1-2-exchanged","projectId":6789,"tokenDetail":`+string(detail)+`}`
-	} else {
+	default:
 		f.mu.Lock()
 		f.bodies = append(f.bodies, string(body))
 		f.subjects = append(f.subjects, req.Header.Get("X-Subject-Token"))
@@ -190,14 +195,14 @@ func TestOpensToCustomRoles(t *testing.T) {
 	open := []string{
 		"ListSources", "ListDeletedSources", "GetSource", "GetSourceSettings", "TestSource", "ListSourceVersions",
 		"SourceVersionDetail", "GetTask", "CreateSource", "UpdateSource", "UpdateSourceSettings", "RotateSourceSecret",
-		"RollbackSourceVersion",
+		"RollbackSourceVersion", "DeleteSource", "UndeleteSource", "EnableSource", "DisableSource",
+		"SourceStatisticsClear", "AggregationSources",
 	}
 	refused := []string{
 		"ApiRootIndex", "ApiVersionIndex", "HealthCheck",
 		"CreateSink", "GetSink", "GetSinkSettings", "ListSinks", "ListDeletedSinks", "UpdateSink", "UpdateSinkSettings",
 		"DeleteSink", "UndeleteSink", "EnableSink", "DisableSink", "SinkStatisticsTotal", "SinkStatisticsFiles",
-		"SinkStatisticsClear", "ListSinkVersions", "SinkVersionDetail", "RollbackSinkVersion", "AggregationSources",
-		"DeleteSource", "UndeleteSource", "EnableSource", "DisableSource", "SourceStatisticsClear",
+		"SinkStatisticsClear", "ListSinkVersions", "SinkVersionDetail", "RollbackSinkVersion",
 	}
 
 	// A renamed or a new method of the API has to be listed on one of the sides.
@@ -205,7 +210,8 @@ func TestOpensToCustomRoles(t *testing.T) {
 
 	for _, method := range open {
 		assert.True(t, opensToCustomRoles(method), method)
-		assert.False(t, requiresStorageTokenExchange(method), "%s touches no sink credential", method)
+		// An operation which cascades to sinks is exchanged for everybody but a person with custom roles only.
+		assert.Equal(t, cascadesToSinks(method), requiresStorageTokenExchange(method), method)
 	}
 	for _, method := range append(refused, "UnknownMethod", "") {
 		assert.False(t, opensToCustomRoles(method), method)
@@ -231,7 +237,13 @@ func TestAPIKeyAuth_CustomRoles(t *testing.T) {
 		{"write denied before its branch", true, customRoleToken(enforced), "CreateSource", answering("deny"), 403, 1},
 		{"write allowed", true, customRoleToken(enforced), "UpdateSource", answering("allow"), 0, 1},
 		{"sink refused", true, customRoleToken(enforced), "CreateSink", answering("allow"), 403, 0},
-		{"cascade refused", true, customRoleToken(enforced), "DeleteSource", answering("allow"), 403, 0},
+		{"delete allowed", true, customRoleToken(enforced), "DeleteSource", answering("allow"), 0, 1},
+		{"delete denied", true, customRoleToken(enforced), "DeleteSource", answering("deny"), 403, 1},
+		{"disable denied", true, customRoleToken(enforced), "DisableSource", answering("deny"), 403, 1},
+		{"enable denied", true, customRoleToken(enforced), "EnableSource", answering("deny"), 403, 1},
+		{"undelete denied", true, customRoleToken(enforced), "UndeleteSource", answering("deny"), 403, 1},
+		{"statistics clear denied", true, customRoleToken(enforced), "SourceStatisticsClear", answering("deny"), 403, 1},
+		{"aggregation denied", true, customRoleToken(enforced), "AggregationSources", answering("deny"), 403, 1},
 		{"write without answer", true, customRoleToken(enforced), "UpdateSource", &fakeAuthz{status: 500, body: `{}`}, 503, 1},
 		{"switched off", false, customRoleToken(enforced), "GetSource", answering("allow"), 401, 0},
 		{"legacy project", true, customRoleToken(), "GetSource", answering("allow"), 401, 0},
@@ -311,8 +323,8 @@ func TestAuthorizeWrite(t *testing.T) {
 	}
 }
 
-// A person with custom roles only comes with a programmatic token: verified as a bearer on the endpoints of sources,
-// exchanged on the ones which touch a sink.
+// A person with custom roles only comes with a programmatic token, verified as a bearer on the endpoints of sources.
+// The endpoints of sinks exchange it.
 func TestAPIKeyAuth_CustomRolesWithProgrammaticToken(t *testing.T) {
 	t.Parallel()
 
@@ -326,11 +338,16 @@ func TestAPIKeyAuth_CustomRolesWithProgrammaticToken(t *testing.T) {
 		{method: "GetSource", enabled: true, calls: 1},
 		{method: "CreateSource", enabled: true, calls: 1},
 		{method: "CreateSink", enabled: true, status: 403},
-		{method: "DeleteSource", enabled: true, status: 403},
+		{method: "DeleteSource", enabled: true, calls: 1},
+		{method: "DisableSource", enabled: true, calls: 1},
+		{method: "EnableSource", enabled: true, calls: 1},
+		{method: "UndeleteSource", enabled: true, calls: 1},
+		{method: "SourceStatisticsClear", enabled: true, calls: 1},
+		{method: "AggregationSources", enabled: true, calls: 1},
 		{method: "GetSource", status: 401},
 		{method: "CreateSource", status: 401},
-		{method: "CreateSink", status: 401},
-		{method: "DeleteSource", status: 401},
+		{method: "CreateSink", status: 403},
+		{method: "DeleteSource", status: 403},
 	}
 
 	for _, tc := range cases {
@@ -357,24 +374,39 @@ func TestAPIKeyAuth_CustomRolesWithProgrammaticToken(t *testing.T) {
 	}
 }
 
-// A new source is announced by an event which Connection takes from custom roles only outside a protected default
-// branch, so the source is not created where the event would be lost.
+// A member of the project runs an operation which cascades to sinks with an exchanged token, as every other one of sinks.
+func TestAPIKeyAuth_ARoleHolderIsExchangedForACascade(t *testing.T) {
+	t.Parallel()
+
+	for _, method := range []string{"DeleteSource", "DisableSource", "EnableSource", "UndeleteSource"} {
+		_, ctx, err := authenticateWith(t, true, answering("allow"),
+			guestMasterToken(kbauthz.FeatureCompatible), method, "kbc_pat_secret")
+		require.NoError(t, err, method)
+		d := ctx.Value(dependencies.ProjectRequestScopeCtxKey).(dependencies.ProjectRequestScope)
+		assert.Equal(t, "1-2-exchanged", d.StorageAPIToken().Token, method)
+	}
+}
+
+// A change of a source is announced by an event which Connection takes from custom roles only outside a protected
+// default branch, so it is not made where the event would be lost.
 func TestAPIKeyAuth_CustomRolesProtectedDefaultBranch(t *testing.T) {
 	t.Parallel()
 
 	token := customRoleToken(kbauthz.FeatureCompatible, "protected-default-branch")
 
-	_, _, err := authenticate(t, true, answering("allow"), token, "CreateSource")
-	assert.Equal(t, http.StatusForbidden, statusOf(t, err), "%v", err)
+	for _, method := range []string{"CreateSource", "DeleteSource", "DisableSource", "EnableSource", "UndeleteSource"} {
+		_, _, err := authenticate(t, true, answering("allow"), token, method)
+		assert.Equal(t, http.StatusForbidden, statusOf(t, err), "%s: %v", method, err)
+	}
 
 	// What sends no event stays open.
 	for _, method := range []string{"UpdateSource", "RotateSourceSecret", "GetSource"} {
-		_, _, err = authenticate(t, true, answering("allow"), token, method)
+		_, _, err := authenticate(t, true, answering("allow"), token, method)
 		require.NoError(t, err, method)
 	}
 
 	// A master token is not concerned.
-	_, _, err = authenticate(t, true, answering("allow"),
+	_, _, err := authenticate(t, true, answering("allow"),
 		guestMasterToken(kbauthz.FeatureCompatible, "protected-default-branch"), "CreateSource")
 	require.NoError(t, err)
 }
