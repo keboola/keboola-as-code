@@ -12,8 +12,11 @@ import (
 	"github.com/keboola/keboola-sdk-go/v2/pkg/keboola"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	etcd "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/distlock"
+	"github.com/keboola/keboola-as-code/internal/pkg/service/common/etcdop/op"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/rollback"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/common/utctime"
 	"github.com/keboola/keboola-as-code/internal/pkg/service/stream/definition"
@@ -40,6 +43,8 @@ type fakeRecords struct {
 	retired    []string
 	retireErr  error
 	listed     []records.Record
+	// beforeMint runs while a write is between its read and its transaction.
+	beforeMint func(recordID int)
 }
 
 func (f *fakeRecords) ListAll(_ context.Context, afterID, _ int) ([]records.Record, error) {
@@ -80,6 +85,9 @@ func (f *fakeRecords) Revoke(_ context.Context, recordID int) error {
 }
 
 func (f *fakeRecords) Mint(_ context.Context, _, recordID int) (records.Token, error) {
+	if f.beforeMint != nil {
+		f.beforeMint(recordID)
+	}
 	id := fmt.Sprintf("%d", recordID)
 	return records.Token{TokenID: id, Token: "minted-" + id, Expires: time.Now().Add(1000000 * time.Hour)}, nil
 }
@@ -260,4 +268,138 @@ func TestBridge_SinkRecordLifecycle(t *testing.T) {
 	assert.Equal(t, []int{2, 50}, connection.revoked)
 	assert.False(t, toEnd(2))
 	assert.Equal(t, []string{"my-source/other:my-token"}, connection.retired)
+}
+
+// A write which lost the lock of the sinks, or which collided, changes nothing and gives nothing up: the record is
+// revoked by the rollback, the old token stays, and the other node writes.
+func TestBridge_SinkRecordWriteUnderALostLock(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	clk := clockwork.NewFakeClockAt(utctime.MustParse("2000-01-01T01:00:00.000Z").Time())
+	by := test.ByUser()
+	branchKey := key.BranchKey{ProjectID: 123, BranchID: 456}
+	sourceKey := key.SourceKey{BranchKey: branchKey, SourceID: "my-source"}
+	sinkKey := key.SinkKey{SourceKey: sourceKey, SinkID: "my-sink"}
+
+	d, mocked := dependencies.NewMockedAPIScope(t, ctx, deps.WithClock(clk))
+	client := mocked.TestEtcdClient()
+	defRepo := d.DefinitionRepository()
+	connection := &fakeRecords{}
+	sinks := d.KeboolaSinkBridge()
+	sinks.UseSinkRecords(connection, records.NewProvider(connection, clk, time.Hour), mocked.KeboolaPublicAPI())
+
+	apiCtx := context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, mocked.KeboolaProjectAPI())
+	apiCtx = rollback.ContextWith(apiCtx, rollback.New(d.Logger()))
+
+	transport := mocked.MockedHTTPTransport()
+	bridgeTest.MockTokenStorageAPICalls(t, transport)
+	bridgeTest.MockBucketStorageAPICalls(t, transport)
+	bridgeTest.MockTableStorageAPICalls(t, transport)
+	bridgeTest.MockSuccessJobStorageAPICalls(t, transport)
+	bridgeTest.MockFileStorageAPICalls(t, clk, transport)
+
+	session, err := concurrency.NewSession(client)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, session.Close()) }()
+	test.RegisterWriterVolumes(t, ctx, d.StorageRepository().Volume(), session, 1)
+
+	branch := test.NewBranch(branchKey)
+	require.NoError(t, defRepo.Branch().Create(&branch, clk.Now(), by).Do(apiCtx).Err())
+	source := test.NewSource(sourceKey)
+	require.NoError(t, defRepo.Source().Create(&source, clk.Now(), by, "Create source").Do(apiCtx).Err())
+	sink := test.NewKeboolaTableSink(sinkKey)
+	require.NoError(t, defRepo.Sink().Create(&sink, clk.Now(), by, "Create sink").Do(apiCtx).Err())
+
+	stored := schema.New(d.EtcdSerde())
+	record := func() *keboolasink.SinkRecord {
+		v, err := stored.SinkRecord().ForSink(sinkKey).GetOrNil(client).Do(ctx).ResultOrErr()
+		require.NoError(t, err)
+		return v
+	}
+	storedToken := func() *keboolasink.Token {
+		v, err := stored.Token().ForSink(sinkKey).GetOrNil(client).Do(ctx).ResultOrErr()
+		require.NoError(t, err)
+		return v
+	}
+	pending := func() int {
+		ends, err := stored.SinkRecordEnd().GetAll(client).Do(ctx).All()
+		require.NoError(t, err)
+		old, err := stored.SinkOldToken().GetAll(client).Do(ctx).All()
+		require.NoError(t, err)
+		return len(ends) + len(old)
+	}
+	rename := func(name string) func(definition.Sink) (definition.Sink, error) {
+		return func(s definition.Sink) (definition.Sink, error) {
+			s.Name = name
+			return s, nil
+		}
+	}
+	name := func() string {
+		v, err := defRepo.Sink().Get(sinkKey).Do(ctx).ResultOrErr()
+		require.NoError(t, err)
+		return v.Name
+	}
+	customOnly := keboolaBridge.RecordPerson{CustomOnly: true, Proof: records.Proof{Bearer: "kbc_pat_person"}}
+
+	// Two nodes of the API over one etcd, each with its own sessions.
+	nodeA := d.DistributedLockProvider()
+	nodeB, err := distlock.NewProvider(ctx, distlock.NewConfig(), d)
+	require.NoError(t, err)
+	lockName := "api.source.sinks." + sourceKey.String()
+
+	// Node A moves the sink; its lock is gone while it mints, and node B writes.
+	lockA := nodeA.NewMutex(lockName)
+	require.NoError(t, lockA.Lock(ctx))
+	connection.beforeMint = func(int) {
+		connection.beforeMint = nil
+		deleted, err := client.Delete(ctx, lockA.Key())
+		require.NoError(t, err)
+		require.Equal(t, int64(1), deleted.Deleted)
+		lockB := nodeB.NewMutex(lockName)
+		require.NoError(t, lockB.Lock(ctx))
+		ctxB := rollback.ContextWith(ctx, rollback.New(d.Logger()))
+		require.NoError(t, defRepo.Sink().Update(sinkKey, clk.Now(), by, "B", rename("of node B")).RequireLock(lockB).Do(ctxB).Err())
+		require.NoError(t, lockB.Unlock(ctx))
+	}
+	rb := rollback.New(d.Logger())
+	ctxA := rollback.ContextWith(context.WithValue(ctx, dependencies.KeboolaProjectAPICtxKey, mocked.KeboolaProjectAPI()), rb)
+	prepared, _, err := sinks.PrepareSinkRecords(ctxA, mocked.KeboolaProjectAPI(), customOnly, []keboolaBridge.SinkChange{{Sink: sink}})
+	require.NoError(t, err)
+	clk.Advance(time.Second)
+	err = defRepo.Sink().Update(sinkKey, clk.Now(), by, "A", rename("of node A")).RequireLock(lockA).Do(prepared).Err()
+	var locked op.LockedError
+	require.ErrorAs(t, err, &locked)
+	rb.InvokeIfErr(ctx, &err)
+
+	assert.Equal(t, "of node B", name())
+	assert.Nil(t, record())
+	assert.NotNil(t, storedToken())
+	assert.Zero(t, pending())
+	assert.Equal(t, []int{1}, connection.revoked, "the record node A made")
+	assert.Empty(t, connection.retired)
+
+	// A collision alone is retried, and gives the old token up once.
+	connection.revoked = nil
+	lockA2 := nodeA.NewMutex(lockName + ".second")
+	require.NoError(t, lockA2.Lock(ctx))
+	connection.beforeMint = func(int) {
+		connection.beforeMint = nil
+		entity, err := client.Get(ctx, "definition/sink/active/", etcd.WithPrefix())
+		require.NoError(t, err)
+		require.Len(t, entity.Kvs, 1)
+		_, err = client.Put(ctx, string(entity.Kvs[0].Key), string(entity.Kvs[0].Value))
+		require.NoError(t, err)
+	}
+	prepared, _, err = sinks.PrepareSinkRecords(apiCtx, mocked.KeboolaProjectAPI(), customOnly, []keboolaBridge.SinkChange{{Sink: sink}})
+	require.NoError(t, err)
+	clk.Advance(time.Second)
+	require.NoError(t, defRepo.Sink().Update(sinkKey, clk.Now(), by, "A", rename("of node A")).RequireLock(lockA2).Do(prepared).Err())
+	assert.Equal(t, 2, record().RecordID)
+	assert.Nil(t, storedToken())
+	assert.Zero(t, pending())
+	assert.Empty(t, connection.revoked)
+	assert.Equal(t, []string{"my-source/my-sink:my-token"}, connection.retired)
 }

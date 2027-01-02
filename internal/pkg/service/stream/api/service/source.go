@@ -253,14 +253,16 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 			// (sink.go uses the same lock key) and capture every sink the source owns - active
 			// AND already-soft-deleted - so their destination tables are included in cleanup.
 			var ownedSinks []definition.Sink
-			// A person with custom roles only deletes a source without sinks: there is nothing to clean up, and the
-			// write takes the lock of the sinks itself. A cascade holds it until the cleanup ends.
+			// A cascade holds the lock of the sinks until the cleanup ends, and every write of it requires the lock.
 			var held *etcdop.Mutex
-			if cascade && !isCustomRolesOnly(d.StorageAPIToken()) {
+			if cascade {
 				var unlock func()
 				held, unlock, ownedSinks, err = s.lockAndListAllSinks(ctx, d.SourceKey())
 				if unlock != nil {
 					defer unlock()
+				}
+				if err == nil {
+					err = s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a delete")
 				}
 			}
 
@@ -316,7 +318,7 @@ func (s *service) DeleteSource(ctx context.Context, d dependencies.SourceRequest
 			}
 
 			// Hard-delete the definitions so the same name can be reused immediately.
-			if err = s.purgeSourceDefinitions(ctx, d.SourceKey()); err != nil {
+			if err = s.purgeSourceDefinitions(ctx, d.SourceKey(), held); err != nil {
 				return task.ErrResult(err)
 			}
 
@@ -362,14 +364,15 @@ func (s *service) lockAndListAllSinks(ctx context.Context, sourceKey key.SourceK
 
 // purgeSourceDefinitions hard-deletes the source and all its sinks from etcd (after a preceding
 // SoftDelete), so the same key can be recreated fresh instead of being revived by Create.
-func (s *service) purgeSourceDefinitions(ctx context.Context, k key.SourceKey) error {
-	if err := s.definition.Sink().PurgeAllFrom(k).Do(ctx).Err(); err != nil {
+// The caller holds the lock of the sinks.
+func (s *service) purgeSourceDefinitions(ctx context.Context, k key.SourceKey, lock *etcdop.Mutex) error {
+	if err := s.definition.Sink().PurgeAllFrom(k).RequireLock(lock).Do(ctx).Err(); err != nil {
 		return err
 	}
-	if err := s.sinks.PurgeSinkRecords(ctx, k); err != nil {
+	if err := s.sinks.PurgeSinkRecords(k).RequireLock(lock).Do(ctx).Err(); err != nil {
 		return err
 	}
-	return s.definition.Source().Purge(k).Do(ctx).Err()
+	return s.definition.Source().Purge(k).RequireLock(lock).Do(ctx).Err()
 }
 
 // cascadeDeleteKeboolaResources force-deletes the destination Keboola tables of the given sinks and
@@ -563,22 +566,24 @@ func (s *service) SourceStatisticsClear(ctx context.Context, d dependencies.Sour
 		return s.refuseCustomRolesWithSinks(ctx, d.StorageAPIToken(), d.SourceKey(), "a clear of the statistics")
 	}
 
-	sinks, err := s.definition.Sink().List(d.SourceKey()).Do(ctx).All()
-	if err != nil {
-		return err
-	}
+	return s.withSinksLock(ctx, d.SourceKey(), func(lock *etcdop.Mutex) error {
+		sinks, err := s.definition.Sink().List(d.SourceKey()).Do(ctx).All()
+		if err != nil {
+			return err
+		}
 
-	sinkKeys := make([]key.SinkKey, 0, len(sinks))
-	for _, sink := range sinks {
-		sinkKeys = append(sinkKeys, sink.SinkKey)
-	}
+		sinkKeys := make([]key.SinkKey, 0, len(sinks))
+		for _, sink := range sinks {
+			sinkKeys = append(sinkKeys, sink.SinkKey)
+		}
 
-	if err := d.StatisticsRepository().ResetAllSinksStats(ctx, sinkKeys); err != nil {
-		return err
-	}
+		if err := d.StatisticsRepository().ResetAllSinksStats(ctx, sinkKeys, lock); err != nil {
+			return err
+		}
 
-	s.logger.Infof(ctx, `Statistics clear for source "%s" reset %d sinks`, d.SourceKey().String(), len(sinkKeys))
-	return nil
+		s.logger.Infof(ctx, `Statistics clear for source "%s" reset %d sinks`, d.SourceKey().String(), len(sinkKeys))
+		return nil
+	})
 }
 
 func (s *service) DisableSource(ctx context.Context, d dependencies.SourceRequestScope, payload *api.DisableSourcePayload) (*api.Task, error) {

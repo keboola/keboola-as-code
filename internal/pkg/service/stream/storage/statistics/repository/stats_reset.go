@@ -20,12 +20,17 @@ import (
 // exceeded the etcd per-transaction operation limit). There is no cross-sink atomicity, which is
 // acceptable: a partially reset set of sinks is never user-visibly inconsistent and re-running
 // completes it.
-func (r *Repository) ResetAllSinksStats(ctx context.Context, sinkKeys []key.SinkKey) error {
+// Each transaction requires the given locks.
+func (r *Repository) ResetAllSinksStats(ctx context.Context, sinkKeys []key.SinkKey, locks ...op.Mutex) error {
 	wg := &sync.WaitGroup{}
 	errs := errors.NewMultiError()
 	for _, sinkKey := range sinkKeys {
 		wg.Go(func() {
-			if err := r.ResetSinkStats(sinkKey).Do(ctx).Err(); err != nil {
+			reset := r.ResetSinkStats(sinkKey)
+			for _, lock := range locks {
+				reset.RequireLock(lock)
+			}
+			if err := reset.Do(ctx).Err(); err != nil {
 				// Prefix with the sink key so a failure can be attributed when multiple sinks reset concurrently.
 				errs.Append(errors.PrefixErrorf(err, `sink "%s"`, sinkKey.String()))
 			}

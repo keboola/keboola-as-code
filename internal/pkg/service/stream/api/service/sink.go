@@ -358,10 +358,12 @@ func (s *service) SinkStatisticsClear(ctx context.Context, d dependencies.SinkRe
 		return err
 	}
 
-	result := d.StatisticsRepository().ResetSinkStats(d.SinkKey()).Do(ctx)
-	s.logger.Infof(ctx, `Statistics clear for sink "%s" used %d operations`, d.SinkKey().String(), result.MaxOps())
+	return s.withSinksLock(ctx, d.SinkKey().SourceKey, func(lock *etcdop.Mutex) error {
+		result := d.StatisticsRepository().ResetSinkStats(d.SinkKey()).RequireLock(lock).Do(ctx)
+		s.logger.Infof(ctx, `Statistics clear for sink "%s" used %d operations`, d.SinkKey().String(), result.MaxOps())
 
-	return result.Err()
+		return result.Err()
+	})
 }
 
 func (s *service) DisableSink(ctx context.Context, d dependencies.SinkRequestScope, payload *api.DisableSinkPayload) (res *api.Task, err error) {

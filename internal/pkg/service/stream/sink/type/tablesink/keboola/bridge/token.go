@@ -205,29 +205,26 @@ func (b *Bridge) storedTokenForSink(ctx context.Context, now time.Time, sink def
 	}
 
 	op.AtomicOpCtxFrom(ctx).AddFrom(op.Atomic(b.client, &newToken).
-		// Save token to database
+		// Save token to database, and delete the old one once that is committed
 		Write(func(ctx context.Context) op.Op {
-			return b.schema.Token().ForSink(sink.SinkKey).Put(b.client, newToken)
-		}).
-		// Delete old token after the new token is saved
-		AddProcessor(func(ctx context.Context, r *op.Result[keboolasink.Token]) {
-			// Skip if the operation failed, or there is no old token
-			if r.Err() != nil || existingToken == nil {
-				return
+			save := op.Txn(b.client).Then(b.schema.Token().ForSink(sink.SinkKey).Put(b.client, newToken))
+			if existingToken == nil {
+				return save
 			}
 
-			// Delete old token
-			tokenID := existingToken.ID()
-			ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", tokenID))
-			b.logger.Info(ctx, "deleting old token")
-			if err := api.DeleteTokenRequest(tokenID).SendOrErr(ctx); err != nil {
-				// ErrorOp is not critical, log it only
-				err = errors.Errorf(`cannot delete old token: %w`, err)
-				b.logger.Warn(ctx, err.Error())
-				return
-			}
+			return onCommit(save, func() {
+				tokenID := existingToken.ID()
+				ctx = ctxattr.ContextWith(ctx, attribute.String("token.ID", tokenID))
+				b.logger.Info(ctx, "deleting old token")
+				if err := api.DeleteTokenRequest(tokenID).SendOrErr(ctx); err != nil {
+					// ErrorOp is not critical, log it only
+					err = errors.Errorf(`cannot delete old token: %w`, err)
+					b.logger.Warn(ctx, err.Error())
+					return
+				}
 
-			b.logger.Info(ctx, "deleted old token")
+				b.logger.Info(ctx, "deleted old token")
+			})
 		}),
 	)
 

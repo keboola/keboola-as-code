@@ -231,17 +231,13 @@ func (b *Bridge) endRecordOnCommit(record keboolasink.SinkRecord) *op.AtomicOp[o
 // writeRecord stores the record of a sink, and in the same transaction the record which is to be ended.
 func (b *Bridge) writeRecord(record keboolasink.SinkRecord, toEnd *keboolasink.SinkRecord) *op.AtomicOp[op.NoResult] {
 	return op.Atomic(b.client, &op.NoResult{}).
-		Write(func(context.Context) op.Op {
+		Write(func(ctx context.Context) op.Op {
 			ops := []op.Op{b.schema.SinkRecord().ForSink(record.SinkKey).Put(b.client, record)}
-			if toEnd != nil {
-				ops = append(ops, b.schema.SinkRecordEnd().ForRecord(toEnd.SinkKey, toEnd.RecordID).Put(b.client, *toEnd))
+			if toEnd == nil {
+				return op.Txn(b.client).Then(ops...)
 			}
-			return op.Txn(b.client).Then(ops...)
-		}).
-		AddProcessor(func(ctx context.Context, result *op.Result[op.NoResult]) {
-			if result.Err() == nil && toEnd != nil {
-				b.endRecord(ctx, *toEnd)
-			}
+			ops = append(ops, b.schema.SinkRecordEnd().ForRecord(toEnd.SinkKey, toEnd.RecordID).Put(b.client, *toEnd))
+			return onCommit(op.Txn(b.client).Then(ops...), func() { b.endRecord(ctx, *toEnd) })
 		})
 }
 
@@ -249,17 +245,21 @@ func (b *Bridge) writeRecord(record keboolasink.SinkRecord, toEnd *keboolasink.S
 func (b *Bridge) retireTokenOnCommit(token keboolasink.Token) *op.AtomicOp[op.NoResult] {
 	old := keboolasink.OldToken{Token: token}
 	return op.Atomic(b.client, &op.NoResult{}).
-		Write(func(context.Context) op.Op {
-			return op.Txn(b.client).Then(
-				b.schema.Token().ForSink(token.SinkKey).Delete(b.client),
-				b.schema.SinkOldToken().ForToken(token.SinkKey, token.TokenID).Put(b.client, old),
+		Write(func(ctx context.Context) op.Op {
+			return onCommit(
+				op.Txn(b.client).Then(
+					b.schema.Token().ForSink(token.SinkKey).Delete(b.client),
+					b.schema.SinkOldToken().ForToken(token.SinkKey, token.TokenID).Put(b.client, old),
+				),
+				func() { b.retireToken(ctx, old) },
 			)
-		}).
-		AddProcessor(func(ctx context.Context, result *op.Result[op.NoResult]) {
-			if result.Err() == nil {
-				b.retireToken(ctx, old)
-			}
 		})
+}
+
+// onCommit runs fn once the transaction, and with it the whole write, succeeded. A processor of an atomic operation
+// does not do: it also runs for a write which failed on a lost lock.
+func onCommit(txn *op.TxnOp[op.NoResult], fn func()) op.Op {
+	return txn.OnSucceeded(func(*op.TxnResult[op.NoResult]) { fn() })
 }
 
 // retireToken has Connection delete the old token of a sink. A failure leaves the entry in place, to be tried later
@@ -315,6 +315,9 @@ func (b *Bridge) endRecord(ctx context.Context, record keboolasink.SinkRecord) {
 
 // PurgeSinkRecords drops what is kept about the records of the sinks of a source which is erased. The records are
 // revoked by the deactivation of the sinks, and what still waits for that stays.
-func (b *Bridge) PurgeSinkRecords(ctx context.Context, source key.SourceKey) error {
-	return b.schema.SinkRecord().InSource(source).DeleteAll(b.client).Do(ctx).Err()
+func (b *Bridge) PurgeSinkRecords(source key.SourceKey) *op.AtomicOp[op.NoResult] {
+	return op.Atomic(b.client, &op.NoResult{}).
+		Write(func(context.Context) op.Op {
+			return b.schema.SinkRecord().InSource(source).DeleteAll(b.client)
+		})
 }
